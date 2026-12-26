@@ -12,7 +12,10 @@ Python 3.11 이상이 필요합니다. 설치할 패키지는 없습니다.
 python3 -m engine crawl 'https://ko.wikipedia.org/wiki/검색_엔진' \
     --limit 300 --depth 2 --exclude '/wiki/[^/]*:|/w/|\?'
 
-# 2. 색인
+# 블로그와 뉴스를 더하면 통합검색 화면을 볼 수 있습니다
+python3 -m engine crawl https://toss.tech/ https://d2.naver.com/home --limit 60 --depth 2
+
+# 2. 색인 (--reparse: 저장된 원본에서 본문을 다시 추출)
 python3 -m engine index
 
 # 3. 검색: 웹 화면은 http://127.0.0.1:8000

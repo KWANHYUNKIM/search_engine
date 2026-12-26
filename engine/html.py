@@ -5,6 +5,9 @@ from html.parser import HTMLParser
 INVISIBLE = {"script", "style", "noscript", "template", "svg"}
 # 메뉴, 언어 목록, 검색창처럼 모든 페이지에 반복되는 부분. 제목은 <title>에서 따로 얻는다.
 BOILERPLATE = {"nav", "header", "footer", "aside", "form", "button"}
+# 구조화 데이터(JSON-LD)에 적힌 발행일
+JSON_LD_DATE = re.compile(r'"datePublished"\s*:\s*"([^"]{4,40})"')
+
 BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6",
          "section", "article", "ul", "ol", "table", "blockquote", "pre", "dd", "dt"}
 
@@ -16,13 +19,18 @@ class Page(HTMLParser):
         self.noindex = self.nofollow = False
         self.links = []  # (href, anchor text)
         self._text, self._all_text, self._title = [], [], []
+        self._linked = 0
         self._skip, self._in_title, self._link = [], False, None
         self.feed(source)
         self.close()
         self._end_link()
         self.title = _squash("".join(self._title)) or self.title
+        if not self.published and (m := JSON_LD_DATE.search(source)):
+            self.published = m.group(1)
         # 본문 전체를 <header>나 <form>으로 감싼 사이트에서는 거르지 않은 글을 쓴다.
         self.text = _lines(self._text) or _lines(self._all_text)
+        # 본문 글자 중 링크의 비율. 글 목록 페이지는 거의 전부가 링크다.
+        self.link_density = min(1.0, self._linked / (len("".join(self.text.split())) or 1))
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
@@ -65,6 +73,8 @@ class Page(HTMLParser):
             self._link[1].append(data)
         if not self._skip:
             self._text.append(data)
+            if self._link:
+                self._linked += len("".join(data.split()))
         if not INVISIBLE.intersection(self._skip):
             self._all_text.append(data)
 

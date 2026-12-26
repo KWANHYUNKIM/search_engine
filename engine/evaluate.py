@@ -4,10 +4,14 @@ A가 '초록창'이라는 글자로 B를 링크했다면, '초록창'을 검색�
 앵커 필드는 정답이 새는 것을 막기 위해 끄고, 제목과 같은 앵커는 너무 쉬워서 뺀다.
 한계: 링크를 많이 받은 문서가 정답이 되기 쉬워 PageRank에 유리하게 치우친다.
 """
+import os
 import random
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 
+from . import blend
 from .feedback import Stats, query_key
+from .index import Index
 from .query import parse
 from .search import DEFAULT_WEIGHTS, SearchEngine
 from .spell import LETTERS, NEIGHBORS
@@ -110,36 +114,65 @@ def evaluate(index, items, weights=None, k=10):
     return {"MRR@10": reciprocal / n, "Recall@10": found / n}
 
 
-def simulate(index, items, rounds=5, sessions=10, seeds=3):
+CLICK_SETTINGS = (("클릭 미사용", None), ("클릭 수 그대로 (보정 없음)", 0.0),
+                  ("보정, 편향을 절반으로 과소평가", 0.5), ("보정, 편향을 정확히 앎", 1.0),
+                  ("보정, 편향을 1.5배로 과대평가", 1.5))
+
+
+def simulate(index_root, items, rounds=5, sessions=10, seeds=3):
     """가상 사용자로 클릭 신호를 검증한다. [(설정, MRR@10)]
 
     사용자는 k위를 1/k 확률로 보고, 본 것이 정답이면 80%, 아니면 10% 확률로 누른다.
     매 회 클릭을 모아 순위를 다시 매긴다. 배운 질의로 그대로 평가하므로
     '자주 반복되는 질의'에서의 효과이고, 처음 보는 질의에는 해당하지 않는다.
     """
+    tasks = [(index_root, items, eta, seed, rounds, sessions)
+             for _, eta in CLICK_SETTINGS for seed in range(seeds if eta is not None else 1)]
+    with ProcessPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as pool:
+        scores = defaultdict(list)
+        for task, score in zip(tasks, pool.map(_simulate_once, tasks)):
+            scores[task[2]].append(score)
+    return [(name, sum(scores[eta]) / len(scores[eta])) for name, eta in CLICK_SETTINGS]
+
+
+def _simulate_once(task):
+    index_root, items, eta, seed, rounds, sessions = task
+    index, (title, _, body) = Index(index_root), DEFAULT_WEIGHTS["field"]
+    rng, stats = random.Random(seed), Stats(eta or 0)
+    engine = SearchEngine(index, weights={"field": (title, 0, body)}, feedback=lambda: stats)
+    queries = [(parse(q), query_key(q), doc) for q, doc in items]
+    for _ in range(rounds if eta is not None else 0):
+        shown = [[r[0] for r in engine.rank(q)[0][:10]] for q, _, _ in queries]
+        for (_, key, answer), docs in zip(queries, shown):
+            for position, doc in enumerate(docs, 1):
+                p = (0.8 if doc == answer else 0.1) / position
+                clicks = sum(rng.random() < p for _ in range(sessions))
+                d = index.docs[doc]
+                stats.add(key, d["url"], d["source"], position, sessions, clicks)
+    total = 0
+    for q, _, answer in queries:
+        top = [r[0] for r in engine.rank(q)[0][:10]]
+        total += 1 / (top.index(answer) + 1) if answer in top else 0
+    return total / (len(queries) or 1)
+
+
+def evaluate_blocks(index, items, k=10):
+    """통합검색 화면을 위에서부터 읽을 때의 품질을, 한 줄로 늘어놓은 결과와 비교한다."""
     title, _, body = DEFAULT_WEIGHTS["field"]
-    results = []
-    for name, eta in (("클릭 미사용", None), ("클릭 수 그대로 (보정 없음)", 0.0),
-                      ("보정, 편향을 절반으로 과소평가", 0.5), ("보정, 편향을 정확히 앎", 1.0),
-                      ("보정, 편향을 1.5배로 과대평가", 1.5)):
-        scores = []
-        for seed in range(seeds if eta is not None else 1):
-            rng, stats = random.Random(seed), Stats(eta or 0)
-            engine = SearchEngine(index, weights={"field": (title, 0, body)},
-                                  feedback=lambda: stats)
-            queries = [(parse(q), query_key(q), doc) for q, doc in items]
-            for _ in range(rounds if eta is not None else 0):
-                shown = [[r[0] for r in engine.rank(q)[0][:10]] for q, _, _ in queries]
-                for (_, key, answer), docs in zip(queries, shown):
-                    for position, doc in enumerate(docs, 1):
-                        p = (0.8 if doc == answer else 0.1) / position
-                        clicks = sum(rng.random() < p for _ in range(sessions))
-                        d = index.docs[doc]
-                        stats.add(key, d["url"], d["source"], position, sessions, clicks)
-            total = 0
-            for q, _, answer in queries:
-                top = [r[0] for r in engine.rank(q)[0][:10]]
-                total += 1 / (top.index(answer) + 1) if answer in top else 0
-            scores.append(total / (len(queries) or 1))
-        results.append((name, sum(scores) / len(scores)))
-    return results
+    engine = SearchEngine(index, weights={"field": (title, 0, body)})
+
+    def collection(doc):
+        return index.docs[doc]["collection"]
+
+    flat = blocked = first = 0
+    for query, doc in items:
+        ranked = engine.rank(parse(query))[0]
+        blocks = blend.arrange(ranked, collection, query)
+        one_list = [r[0] for r in ranked[:k]]
+        reading = [r[0] for b in blocks for r in b["items"]][:k]
+        flat += 1 / (one_list.index(doc) + 1) if doc in one_list else 0
+        blocked += 1 / (reading.index(doc) + 1) if doc in reading else 0
+        first += bool(blocks) and blocks[0]["collection"] == collection(doc)
+    n = len(items) or 1
+    return {"한 줄로 나열 MRR@10": flat / n, "통합검색 MRR@10": blocked / n,
+            "정답이 첫 영역에 있음": first / n}

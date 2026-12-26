@@ -12,6 +12,7 @@ import time
 import uuid
 from collections import defaultdict
 
+from .index import collection_of
 from .query import parse
 from .text import stem
 
@@ -33,11 +34,13 @@ class Stats:
         self.eta = eta
         self.pairs = defaultdict(lambda: [0.0, 0])
         self.sources = defaultdict(lambda: [0.0, 0])
+        self.collections = defaultdict(lambda: [0.0, 0])
         self.total = [0.0, 0]
 
     def add(self, key, url, source, position, views=1, clicks=0):
         seen = views * position ** -self.eta
-        for bucket in (self.pairs[key, url], self.sources[source], self.total):
+        for bucket in (self.pairs[key, url], self.sources[source],
+                       self.collections[collection_of(url)], self.total):
             bucket[0] += seen
             bucket[1] += clicks
 
@@ -51,6 +54,9 @@ class Stats:
 
     def query_lift(self, key, url):
         return self._lift(self.pairs.get((key, url)))
+
+    def collection_lift(self, collection):
+        return self._lift(self.collections.get(collection))
 
     def source_lift(self, source):
         return self._lift(self.sources.get(source))

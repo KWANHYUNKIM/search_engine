@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .crawler import Crawler, normalize_url
-from .evaluate import ABLATIONS, evaluate, evaluate_spelling, known_items, simulate
+from .evaluate import ABLATIONS, evaluate, evaluate_blocks, evaluate_spelling, known_items, simulate
 from .feedback import FeedbackLog
 from .graph import demo_graph
 from .index import Index, build
@@ -103,7 +103,7 @@ def main():
         items = known_items(index, store, 150)
         store.close()
         print("실제 사용자가 아닌 가상 클릭 결과입니다.\n  MRR@10  설정")
-        for name, mrr in simulate(index, items):
+        for name, mrr in simulate(index_root, items):
             print(f"{mrr:8.4f}  {name}")
     elif args.command == "eval":
         store, index = Store(db), Index(index_root)
@@ -113,6 +113,9 @@ def main():
         for name, weights in ABLATIONS.items():
             m = evaluate(index, items, weights)
             print(f"{m['MRR@10']:8.4f} {m['Recall@10']:10.4f}  {name}")
+        print("\n통합검색")
+        for name, value in evaluate_blocks(index, items).items():
+            print(f"{value:8.4f}  {name}")
         print("\n오타 교정 (만들어 낸 오타)")
         for name, value in evaluate_spelling(SearchEngine(index).spell, 500).items():
             print(f"{value:8.1%}  {name}")

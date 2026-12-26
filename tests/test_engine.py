@@ -3,6 +3,7 @@ import random
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -12,12 +13,12 @@ from engine.crawler import Crawler, check_public, normalize_url
 from engine.feedback import FeedbackLog, Stats, query_key
 from engine.graph import GraphIndex, demo_graph
 from engine.html import Page
-from engine.index import Index, build, decode_postings, encode_postings, title_suffixes
+from engine.index import Index, build, decode_postings, encode_postings, repeated_lines, title_suffixes
 from engine.pagerank import pagerank
 from engine.query import parse
 from engine.search import SearchEngine, freshness, snippet
 from engine.server import App, make_server
-from engine import semantic
+from engine import blend, semantic
 from engine.simhash import DuplicateFinder
 from engine.spell import SpellChecker, keys
 from engine.store import Store
@@ -96,6 +97,25 @@ class CrawlerTest(unittest.TestCase):
         }, hosts=["a.com"])
         self.assertEqual(saved, {"https://a.com/", "https://a.com/ok"})
 
+    def test_other_hosts_stay_queued_and_hosts_alternate(self):
+        site = {f"https://{h}.com/{p}": '<a href="/1">1</a><a href="/2">2</a>'
+                for h in "ab" for p in ("", "1", "2")}
+        store, order, clock = Store(":memory:"), [], iter(range(1000))
+        self.addCleanup(store.close)
+        store.enqueue("https://later.com/", 0)
+
+        def fetch(url):
+            if url.endswith("robots.txt"):
+                raise urllib.error.HTTPError(url, 404, "", {}, None)
+            order.append(url[8])
+            return url, "text/html", site[url]
+
+        with unittest.mock.patch("engine.crawler.time.monotonic", lambda: next(clock)):
+            Crawler(store, delay=0, hosts=["a.com", "b.com"], fetch=fetch, sleep=lambda s: None,
+                    log=lambda m: None).run(["https://a.com/", "https://b.com/"], 6)
+        self.assertEqual("".join(order), "ababab")
+        self.assertEqual([r["url"] for r in store.queued()], ["https://later.com/"])
+
     def test_canonical_is_stored_once(self):
         _, saved, store = self.crawl({
             "https://a.com/": '<a href="/x?v=1">1</a><a href="/x">2</a>',
@@ -117,6 +137,24 @@ class IndexPartsTest(unittest.TestCase):
         pages = [(f"https://a.com/{i}", f"문서{i} - 사이트") for i in range(3)]
         self.assertEqual(title_suffixes(pages), {"a.com": " - 사이트"})
         self.assertEqual(title_suffixes(pages[:2]), {})
+        nested = [(f"https://b.com/{i}", f"글{i} - 소식 | 기관") for i in range(3)]
+        self.assertEqual(title_suffixes(nested), {"b.com": " - 소식 | 기관"})
+
+    def test_lines_repeated_across_a_site_are_removed(self):
+        pages = [(f"https://a.com/{i}", f"본문{i}\n많이 본 기사") for i in range(6)]
+        self.assertEqual(repeated_lines(pages), {"a.com": {"많이 본 기사"}})
+        self.assertEqual(repeated_lines(pages[:4]), {"a.com": set()})
+
+    def test_listing_pages_are_not_indexed(self):
+        self.assertGreater(Page("<a href=/1>첫 글 제목</a><a href=/2>둘째 글</a>").link_density, 0.9)
+        self.assertLess(Page("<p>긴 본문 글입니다 <a href=/1>링크</a>").link_density, 0.5)
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(":memory:")
+            self.addCleanup(store.close)
+            store.save_page("https://a.com/", "목록", "글 글", link_density=0.95)
+            store.save_page("https://a.com/1", "글", "본문", link_density=0.1)
+            stats = build(store, root)
+            self.assertEqual((stats["docs"], stats["listings"]), (1, 1))
 
     def test_reparse_uses_saved_html(self):
         store = Store(":memory:")
@@ -205,6 +243,7 @@ class SearchTest(unittest.TestCase):
     def test_freshness_only_when_wanted(self):
         self.assertEqual(self.urls("최신 김치")[0], "food.example.com/new")
         self.assertFalse(self.engine.search("김치")["wants_fresh"])
+        self.assertFalse(parse("in:news 김치").wants_fresh)
 
     def test_missing_words_reported_and_suggest(self):
         self.assertEqual(self.engine.search("김치 우주선")["missing"], ["우주선"])
@@ -346,6 +385,22 @@ class SpellTest(unittest.TestCase):
             typed = "".join(rng.choices("asdf", k=5))
             self.assertEqual(dict(checker._within(typed, 1)),
                              {w: d for w in checker.sorted if (d := distance(w, typed)) <= 1})
+
+
+class BlendTest(unittest.TestCase):
+    ranked = [("k1", 10), ("k2", 9), ("b1", 8), ("n1", 7), ("b2", 6), ("w1", 1)]
+    names = {"k": "knowledge", "b": "blog", "n": "news", "w": "web"}
+
+    def order(self, query, **options):
+        blocks = blend.arrange(self.ranked, lambda d: self.names[d[0]], query, **options)
+        return [b["collection"] for b in blocks]
+
+    def test_relevance_intent_and_clicks_decide_the_order(self):
+        self.assertEqual(self.order("검색"), ["knowledge", "blog"])  # 약한 영역은 뺀다
+        self.assertEqual(self.order("검색 뉴스")[0], "news")
+        self.assertEqual(self.order("검색 도입 후기")[0], "blog")
+        self.assertEqual(self.order("검색", lift=lambda c: c == "blog")[0], "blog")
+        self.assertEqual(blend.arrange([], None, "x"), [])
 
 
 class FeedbackTest(unittest.TestCase):

@@ -25,6 +25,11 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(pages)")}
+        if "body" not in columns:  # 색인할 때 반복되는 줄을 걸러 낸 본문. 스니펫에 쓴다.
+            self.db.execute("ALTER TABLE pages ADD COLUMN body TEXT NOT NULL DEFAULT ''")
+        if "link_density" not in columns:
+            self.db.execute("ALTER TABLE pages ADD COLUMN link_density REAL NOT NULL DEFAULT 0")
 
     def enqueue(self, url, depth):
         self.db.execute(
@@ -38,11 +43,14 @@ class Store:
     def mark(self, url, status):
         self.db.execute("UPDATE frontier SET status=? WHERE url=?", (status, url))
 
-    def save_page(self, url, title, text, published="", fetched=0.0, links=(), html=""):
+    def save_page(self, url, title, text, published="", fetched=0.0, links=(), html="",
+                  link_density=0.0):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO pages VALUES(?,?,?,?,?,?)",
+            self.db.execute("INSERT OR REPLACE INTO pages(url, title, text, published, fetched, "
+                            "html, link_density) VALUES(?,?,?,?,?,?,?)",
                             (url, title, text, published, fetched,
-                             zlib.compress(html.encode()) if html else b""))
+                             zlib.compress(html.encode()) if html else b"",
+                             link_density))
             self.db.execute("DELETE FROM links WHERE src=?", (url,))
             self.db.executemany("INSERT OR IGNORE INTO links VALUES(?,?,?)",
                                 [(url, dst, anchor) for dst, anchor in links])
@@ -53,15 +61,20 @@ class Store:
             for url, html in self.db.execute(
                     "SELECT url, html FROM pages WHERE html != x''").fetchall():
                 page = Page(zlib.decompress(html).decode())
-                self.db.execute("UPDATE pages SET title=?, text=?, published=? WHERE url=?",
-                                (page.title or url, page.text, page.published, url))
+                self.db.execute("UPDATE pages SET title=?, text=?, published=?, link_density=? "
+                                "WHERE url=?", (page.title or url, page.text, page.published,
+                                                page.link_density, url))
+
+    def save_bodies(self, rows):
+        with self.db:
+            self.db.executemany("UPDATE pages SET body=? WHERE url=?", rows)
 
     def alias(self, url, target):
         if url != target:
             self.db.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", (url, target))
 
     def pages(self):
-        return self.db.execute("SELECT url, title, text, published FROM pages ORDER BY url")
+        return self.db.execute("SELECT url, title, text, published, link_density FROM pages ORDER BY url")
 
     def links(self):
         """리다이렉트와 canonical을 따라간 최종 주소 기준의 링크."""

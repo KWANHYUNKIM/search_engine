@@ -22,7 +22,9 @@ class Query:
 
 def parse(raw):
     text = normalize(raw)
-    q = Query(raw=raw, wants_fresh=bool(FRESH.search(text)))
+    q = Query(raw=raw)
+    # 'in:news'의 news처럼 검색 조건에 든 글자는 의도로 보지 않는다.
+    q.wants_fresh = bool(FRESH.search(re.sub(r"\b(?:in|site):\S+", "", text)))
     for m in PART.finditer(text):
         minus, quoted, plain = m.groups()
         if quoted:

@@ -26,13 +26,14 @@ from .text import index_terms, normalize, words
 
 FIELDS = ("title", "anchor", "body")
 MAX_ANCHORS = 20  # 앵커 텍스트를 도배해도 이 이상은 반영하지 않는다.
+MAX_LINK_DENSITY = 0.75  # 글자의 대부분이 링크면 글이 아니라 목록이므로 색인하지 않는다.
 FIELD_GAP = 100   # 서로 다른 앵커가 이어진 구절로 매칭되지 않게 띄우는 간격
 
 TITLE_SUFFIX = re.compile(r"\s+[-|:·–—]\s+[^-|·–—]+$")
 
 COLLECTIONS = (
-    ("news", ("news.", "yna.co.kr", "/news/")),
-    ("blog", ("blog", "tistory.com", "velog.io", "brunch.co.kr", "medium.com")),
+    ("news", ("news.", "yna.co.kr", "zdnet.co.kr", "korea.kr/news/")),
+    ("blog", ("blog", "tistory.com", "toss.tech", "tech.kakao", "d2.naver.com", "velog.io", "brunch.co.kr", "medium.com")),
     ("knowledge", ("wikipedia.org", "namu.wiki", "terms.naver.com")),
 )
 
@@ -56,14 +57,28 @@ def source_of(url):
 
 def title_suffixes(pages):
     """사이트마다 제목 뒤에 반복해서 붙는 꼬리말(' - 위키백과, ...')을 통계로 찾는다."""
-    total, counts = Counter(), Counter()
-    for url, title in pages:
+    titles = [(urlsplit(url).netloc, title) for url, title in pages]
+    total, found = Counter(host for host, _ in titles), defaultdict(str)
+    while True:  # ' - 정책뉴스 | 뉴스 | 정책브리핑'처럼 여러 겹이면 뒤에서부터 벗긴다.
+        counts = Counter((host, m.group()) for host, title in titles
+                         if (m := TITLE_SUFFIX.search(title.removesuffix(found[host]))))
+        new = {host: suffix for (host, suffix), n in counts.items()
+               if n >= 3 and n > total[host] / 2}
+        if not new:
+            return {host: suffix for host, suffix in found.items() if suffix}
+        for host, suffix in new.items():
+            found[host] = suffix + found[host]
+
+
+def repeated_lines(pages):
+    """{host: 여러 페이지에 똑같이 나오는 줄}. '많이 본 기사', 저작권 문구처럼 그 글의 내용이 아니다."""
+    total, counts = Counter(), defaultdict(Counter)
+    for url, text in pages:
         host = urlsplit(url).netloc
         total[host] += 1
-        if m := TITLE_SUFFIX.search(title):
-            counts[host, m.group()] += 1
-    return {host: suffix for (host, suffix), n in counts.items()
-            if n >= 3 and n > total[host] / 2}
+        counts[host].update(set(text.split("\n")))
+    return {host: {line for line, n in lines.items() if n >= max(5, total[host] * 0.2)}
+            for host, lines in counts.items()}
 
 
 def write_varint(out, n):
@@ -134,9 +149,15 @@ def build(store, root):
         return count
 
     suffixes = title_suffixes((p["url"], p["title"]) for p in store.pages())
-    for page in store.pages():
-        title = page["title"].removesuffix(suffixes.get(urlsplit(page["url"]).netloc, ""))
-        tokens = [w for w, _, _ in words(normalize(page["text"]))]
+    articles = [p for p in store.pages() if p["link_density"] <= MAX_LINK_DENSITY]
+    repeated = repeated_lines((p["url"], p["text"]) for p in articles)
+    bodies = []
+    for page in articles:
+        host = urlsplit(page["url"]).netloc
+        title = page["title"].removesuffix(suffixes.get(host, ""))
+        text = "\n".join(x for x in page["text"].split("\n") if x not in repeated[host])
+        bodies.append((text, page["url"]))
+        tokens = [w for w, _, _ in words(normalize(text))]
         doc = len(docs)
         original = finder.add(doc, tokens) if tokens else None
         if original is not None:
@@ -146,7 +167,8 @@ def build(store, root):
         docs.append({
             "url": page["url"], "title": title, "published": page["published"],
             "collection": collection_of(page["url"]), "source": source_of(page["url"]),
-            "len": [add(doc, 0, title), 0, add(doc, 2, page["text"])]})
+            "len": [add(doc, 0, title), 0, add(doc, 2, text)]})
+    store.save_bodies(bodies)
 
     # 중복 문서로 향한 링크는 대표 문서의 것으로 합친다.
     target_of = by_url | duplicate_of
@@ -154,6 +176,9 @@ def build(store, root):
     for link in store.links():
         src, dst = by_url.get(link["src"]), target_of.get(link["dst"])
         if src is None or dst is None or src == dst:
+            continue
+        # 모든 페이지에 붙는 '많이 본 기사' 링크는 글쓴이의 추천이 아니므로 세지 않는다.
+        if link["anchor"] in repeated[urlsplit(link["src"]).netloc]:
             continue
         out_links[src].add(dst)
         if link["anchor"]:
@@ -189,7 +214,7 @@ def build(store, root):
     (folder / "vectors.bin").write_bytes(
         semantic.pack([*term_vectors, *doc_vectors, *centers], dims))
     n = len(docs)
-    stats = {"docs": n, "duplicates": len(duplicate_of), "terms": len(lexicon),
+    stats = {"docs": n, "duplicates": len(duplicate_of), "listings": store.page_count() - len(articles), "terms": len(lexicon),
              "links": sum(map(len, out_links)),
              "dims": dims, "clusters": len(centers), "postings_bytes": offset,
              "avg_len": [sum(d["len"][f] for d in docs) / n if n else 0 for f in range(3)],

@@ -35,7 +35,7 @@ function reportClick(searchId, url) {
 }
 
 function card(r, searchId) {
-  const li = el('li'), h2 = el('h2'), p = el('p');
+  const li = el('li'), h2 = el('h3'), p = el('p');
   const link = el('a', r.title, { href: r.url });
   if (searchId) {
     link.addEventListener('click', () => reportClick(searchId, r.url));
@@ -72,6 +72,23 @@ function renderSpelling(data) {
   }
 }
 
+function renderBlocks(data) {
+  let start = 0;
+  for (const block of data.blocks) {
+    const name = COLLECTIONS[block.collection] ?? block.collection;
+    const li = el('li', null, { class: 'block' }), list = el('ol');
+    list.append(...data.results.slice(start, start + block.shown).map((r) => card(r, data.search_id)));
+    start += block.shown;
+    li.append(el('h2', name), list);
+    if (block.total > block.shown) {
+      const more = el('button', `${name} ${block.total}건 모두 보기`, { type: 'button' });
+      more.onclick = () => { scrollTo(0, 0); run({ ...state, tab: block.collection, offset: 0 }); };
+      li.append(more);
+    }
+    $('results').append(li);
+  }
+}
+
 function renderTabs() {
   const all = Object.values(tabs).reduce((a, b) => a + b, 0);
   const entries = [['', '전체', all], ...Object.entries(tabs).map(([k, n]) => [k, COLLECTIONS[k] ?? k, n])];
@@ -98,7 +115,9 @@ async function run(next, push = true) {
   if (!state.q) { $('status').textContent = ''; $('tabs').replaceChildren(); return; }
   try {
     const q = state.tab ? `in:${state.tab} ${state.q}` : state.q;
-    const data = await get('/api/search', { q, offset: state.offset, ...(state.exact && { exact: 1 }) });
+    const data = await get('/api/search', {
+      q, offset: state.offset, ...(state.exact && { exact: 1 }), ...(!state.tab && { blocks: 1 }),
+    });
     if (id !== request) return;  // 더 늦게 보낸 검색이 있으면 이 응답은 버린다.
     if (!state.tab) tabs = data.collections;
     else if (!Object.keys(tabs).length) tabs = data.collections;
@@ -106,8 +125,9 @@ async function run(next, push = true) {
     renderSpelling(data);
     const missing = data.missing.length ? ` · 색인에 없는 단어: ${data.missing.join(', ')}` : '';
     $('status').textContent = (data.total ? `${data.total}건` : '검색 결과가 없습니다. 다른 단어로 검색해 보세요.') + missing;
-    $('results').append(...data.results.map((r) => card(r, data.search_id)));
-    $('more').hidden = state.offset + data.results.length >= data.total;
+    if (data.blocks.length) renderBlocks(data);
+    else $('results').append(...data.results.map((r) => card(r, data.search_id)));
+    $('more').hidden = data.blocks.length > 0 || state.offset + data.results.length >= data.total;
   } catch (error) {
     if (id === request) $('status').textContent = `검색하지 못했습니다: ${error.message}`;
   }

@@ -41,7 +41,8 @@ class App:
         if path == "/api/search":
             limit = max(1, min(int(get("limit", "10")), 50))
             offset = max(0, min(int(get("offset", "0")), 1000))
-            found = self.current().search(q, limit, offset, exact=get("exact") == "1")
+            found = self.current().search(q, limit, offset, exact=get("exact") == "1",
+                                          blocks=get("blocks") == "1")
             if log and self.feedback and found["results"]:
                 found["search_id"] = self.feedback.shown(
                     found["corrected"] or q, found["results"], offset)

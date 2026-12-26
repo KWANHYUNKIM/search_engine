@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from .semantic import dot, nearest, unit
+from . import blend
 from .feedback import query_key
 from .query import compound_grams, parse, splits, variants
 from .spell import SpellChecker
@@ -242,8 +243,8 @@ class SearchEngine:
                                lambda _: better, fixed)
         return (fixed if fixed != normalize(raw) else None), certain, safe
 
-    def search(self, raw, limit=10, offset=0, exact=False):
-        """exact=True면 오타 교정을 하지 않는다."""
+    def search(self, raw, limit=10, offset=0, exact=False, blocks=False):
+        """exact=True면 오타 교정을 하지 않는다. blocks=True면 영역별로 묶은 통합검색을 한다."""
         used, suggestion = raw if exact else self.spell.fix_layout(raw), None
         q = parse(used)
         ranked, missing = self.rank(q)
@@ -257,7 +258,13 @@ class SearchEngine:
                     used, q, ranked, missing = fixed, fixed_q, fixed_ranked, fixed_missing
                 elif fixed_ranked:
                     suggestion = fixed
-        ordered = self._diversify(ranked)
+        ordered, layout = self._diversify(ranked), []
+        if blocks:
+            clicks = self.feedback and self.feedback()
+            layout = blend.arrange(ranked, lambda doc: self.index.docs[doc]["collection"], q.raw,
+                                   clicks.collection_lift if clicks else lambda _: 0.0)
+            ordered = [r for b in layout for r in self._diversify(b["items"])]
+            offset, limit = 0, len(ordered)
         store = self.store_factory() if self.store_factory else None
         try:
             results = [self._result(q, r, store) for r in ordered[offset:offset + limit]]
@@ -267,6 +274,8 @@ class SearchEngine:
         return {"query": raw, "corrected": used if used != raw else None,
                 "suggestion": suggestion, "words": q.words, "missing": missing, "total": len(ranked),
                 "wants_fresh": q.wants_fresh, "results": results,
+                "blocks": [{"collection": b["collection"], "score": b["score"],
+                            "shown": len(b["items"]), "total": b["total"]} for b in layout],
                 "collections": dict(Counter(self.index.docs[r[0]]["collection"]
                                             for r in ranked).most_common())}
 
@@ -283,11 +292,11 @@ class SearchEngine:
         doc, score, signals = ranked
         d = self.index.docs[doc]
         row = store and store.db.execute(
-            "SELECT text FROM pages WHERE url=?", (d["url"],)).fetchone()
+            "SELECT body FROM pages WHERE url=?", (d["url"],)).fetchone()
         return {"url": d["url"], "title": d["title"], "collection": d["collection"],
                 "source": d["source"], "published": d["published"], "score": round(score, 3),
                 "signals": {k: round(v, 3) for k, v in signals.items() if v},
-                "snippet": snippet(row["text"], q.words) if row else []}
+                "snippet": snippet(row["body"], q.words) if row else []}
 
     def suggest(self, prefix, limit=8):
         """제목 자동완성: 접두어로 찾아 PageRank 순으로 보여 준다."""

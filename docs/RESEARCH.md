@@ -67,6 +67,16 @@ Panda, Penguin, Hummingbird, Helpful content는 별도 시스템으로는 은퇴
 - 상위 K개 방식보다 **반경(radius) 방식**이 성능과 품질의 균형이 나았습니다.
 - 학습할 때 "노출됐지만 클릭되지 않은 결과"를 오답으로 쓰면 무작위 오답보다 recall이 크게 나빴습니다(사람 검색 모델에서 절대값 55% 하락). 쉬운 오답과 어려운 오답을 섞는 것이 좋았고, 쉬운 쪽을 늘린 효과는 100:1에서 포화되었습니다.
 
+## 여러 영역을 한 화면에: 통합검색
+
+연구에서는 aggregated search라고 부르며 두 문제로 나눕니다. [V1]
+1. **영역 선택**: 이 질의에 어떤 영역을 보여 줄까. 질의에 든 단어, 영역별 질의 기록, 클릭, 영역의 내용 표본 등을 근거로 씁니다.
+2. **영역 배치**: 고른 영역을 어디에 어떻게 놓을까.
+
+네이버는 영역 순서의 기준을 공개하지 않습니다. 2025년 말부터 문서 유형과 관계없이 신뢰도 중심으로 한 영역에 섞어 보여 주는 방식을 적용했다는 마케팅 업계의 글이 있으나, 공식 자료로는 확인하지 못했습니다. [V2]
+
+V1, V2는 검색 결과의 요약으로 확인했으며 원문 전체를 읽지는 않았습니다.
+
 ## 클릭을 순위에 쓰는 법
 
 클릭은 만족도만이 아니라 **위치**의 영향도 받습니다. 위에 있는 결과가 더 많이 보이기 때문입니다.
@@ -107,6 +117,8 @@ S1~S4는 검색 결과의 요약으로 확인했으며 원문 전체를 읽지�
 - [C1] [Joachims 외, Unbiased Learning-to-Rank with Biased Feedback (WSDM 2017)](https://arxiv.org/abs/1608.04468)
 - [C2] [Wang 외, Position Bias Estimation for Unbiased Learning to Rank in Personal Search (WSDM 2018)](https://research.google/pubs/position-bias-estimation-for-unbiased-learning-to-rank-in-personal-search/)
 - [C3] [Position bias in features (2024)](https://arxiv.org/abs/2402.02626)
+- [V1] [Arguello, Aggregated Search (Foundations and Trends in IR, 2017)](https://nowpublishers.com/article/Details/INR-052)
+- [V2] [아이보스: 신뢰도 중심 통합 랭킹 관련 글](https://www.i-boss.co.kr/ab-6141-68843)
 - [S1] [Google: The ABCs of spelling in Google Search](https://blog.google/products/search/abcs-spelling-google-search/)
 - [S2] [네이버 API Hub: 오타 변환](https://api.ncloud-docs.com/docs/naver-api-hub-search-errata.md)
 - [S3] [네이버 보도자료: 검색어 교정 시스템](https://navercorp.com/media/pressReleasesDetail?seq=29859)

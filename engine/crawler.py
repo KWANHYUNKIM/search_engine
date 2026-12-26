@@ -118,8 +118,7 @@ class Crawler:
                 self.store.enqueue(url, 0)
         saved = 0
         while saved < limit:
-            row = next((r for r in self.store.queued()
-                        if urlsplit(r["url"]).netloc not in self.blocked), None)
+            row = self._next()
             if row is None:
                 break
             status = self._visit(row["url"], row["depth"])
@@ -129,6 +128,18 @@ class Crawler:
                 saved += 1
                 self.log(f"[{saved}/{limit}] {unquote(row['url'])}")
         return saved
+
+    def _next(self):
+        """가장 오래 쉬게 한 호스트의 다음 URL. 여러 사이트를 번갈아 방문하면 기다림이 준다.
+
+        이번에 허용하지 않은 호스트의 URL은 다음 실행을 위해 대기 상태로 남겨 둔다.
+        """
+        first = {}
+        for row in self.store.queued():
+            host = urlsplit(row["url"]).netloc
+            if host not in self.blocked and (not self.hosts or host in self.hosts):
+                first.setdefault(host, row)
+        return first[min(first, key=lambda h: self.last_hit.get(h, 0))] if first else None
 
     def _visit(self, url, depth):
         host = urlsplit(url).netloc
@@ -179,7 +190,7 @@ class Crawler:
         if page.noindex:
             return "noindex"
         self.store.save_page(target, page.title or target, page.text, page.published,
-                             time.time(), links, body)
+                             time.time(), links, body, page.link_density)
         if target != url:
             self.store.enqueue(target, depth)
             self.store.mark(target, "canonical")
