@@ -2,7 +2,9 @@
 import re
 from html.parser import HTMLParser
 
-SKIP = {"script", "style", "noscript", "template", "svg", "nav", "footer", "aside"}
+INVISIBLE = {"script", "style", "noscript", "template", "svg"}
+# 메뉴, 언어 목록, 검색창처럼 모든 페이지에 반복되는 부분. 제목은 <title>에서 따로 얻는다.
+BOILERPLATE = {"nav", "header", "footer", "aside", "form", "button"}
 BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6",
          "section", "article", "ul", "ol", "table", "blockquote", "pre", "dd", "dt"}
 
@@ -13,14 +15,14 @@ class Page(HTMLParser):
         self.title = self.canonical = self.published = ""
         self.noindex = self.nofollow = False
         self.links = []  # (href, anchor text)
-        self._text, self._title = [], []
+        self._text, self._all_text, self._title = [], [], []
         self._skip, self._in_title, self._link = [], False, None
         self.feed(source)
         self.close()
         self._end_link()
         self.title = _squash("".join(self._title)) or self.title
-        lines = (_squash(line) for line in "".join(self._text).split("\n"))
-        self.text = "\n".join(line for line in lines if line)
+        # 본문 전체를 <header>나 <form>으로 감싼 사이트에서는 거르지 않은 글을 쓴다.
+        self.text = _lines(self._text) or _lines(self._all_text)
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
@@ -33,7 +35,7 @@ class Page(HTMLParser):
         elif tag == "time" and not self.published:
             self.published = a.get("datetime", "")
         # 건너뛰는 요소 안에 같은 태그가 중첩되면 함께 세어야 끝나는 지점을 맞출 수 있다.
-        if tag in SKIP or a.get("role") == "navigation" or tag in self._skip:
+        if tag in INVISIBLE or tag in BOILERPLATE or a.get("role") == "navigation" or tag in self._skip:
             self._skip.append(tag)
         elif tag == "a" and a.get("href"):
             self._end_link()
@@ -41,6 +43,7 @@ class Page(HTMLParser):
                 self._link = (a["href"], [])
         if tag in BLOCK:
             self._text.append("\n")
+            self._all_text.append("\n")
 
     def handle_endtag(self, tag):
         if tag == "title":
@@ -52,6 +55,7 @@ class Page(HTMLParser):
                 pass
         if tag in BLOCK:
             self._text.append("\n")
+            self._all_text.append("\n")
 
     def handle_data(self, data):
         if self._in_title:
@@ -61,6 +65,8 @@ class Page(HTMLParser):
             self._link[1].append(data)
         if not self._skip:
             self._text.append(data)
+        if not INVISIBLE.intersection(self._skip):
+            self._all_text.append(data)
 
     def _end_link(self):
         if self._link:
@@ -78,6 +84,11 @@ class Page(HTMLParser):
             self.published = content
         elif name == "og:title":
             self.title = _squash(content)
+
+
+def _lines(parts):
+    lines = (_squash(line) for line in "".join(parts).split("\n"))
+    return "\n".join(line for line in lines if line)
 
 
 def _squash(text):

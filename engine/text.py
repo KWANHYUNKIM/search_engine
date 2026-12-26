@@ -21,7 +21,7 @@ JOSA_SET = set(JOSA)
 
 
 def is_hangul(word):
-    return "가" <= word[0] <= "힣"
+    return "가" <= word[0] <= "힣" or "ㄱ" <= word[0] <= "ㅣ"
 
 
 def normalize(text):

@@ -5,7 +5,7 @@ const SIGNALS = {
   pagerank: '링크 권위 (PageRank)', source: '출처의 주제 집중도', freshness: '최신성',
 };
 const COLLECTIONS = { web: '웹문서', news: '뉴스', blog: '블로그', knowledge: '지식백과' };
-let state = { q: '', tab: '', offset: 0 }, request = 0, tabs = {};
+let state = { q: '', tab: '', offset: 0, exact: false }, request = 0, tabs = {};
 
 // 수집한 페이지의 내용은 믿을 수 없으므로 HTML이 아니라 항상 텍스트로 넣는다.
 function el(tag, text, attrs = {}) {
@@ -55,6 +55,23 @@ function card(r, searchId) {
   return li;
 }
 
+function renderSpelling(data) {
+  const box = $('spelling');
+  const link = (label, q, exact) => {
+    const button = el('button', label, { type: 'button' });
+    button.onclick = () => { tabs = {}; run({ q, tab: '', offset: 0, exact }); };
+    return button;
+  };
+  box.hidden = !(data.corrected || data.suggestion);
+  if (data.corrected) {
+    const shown = data.corrected.replace(/^in:\S+ /, '');
+    box.replaceChildren(el('strong', shown), ' 검색 결과입니다. ', link(`${state.q} 그대로 검색`, state.q, true));
+  } else if (data.suggestion) {
+    const shown = data.suggestion.replace(/^in:\S+ /, '');
+    box.replaceChildren('혹시 이것을 찾으셨나요? ', link(shown, shown, false));
+  }
+}
+
 function renderTabs() {
   const all = Object.values(tabs).reduce((a, b) => a + b, 0);
   const entries = [['', '전체', all], ...Object.entries(tabs).map(([k, n]) => [k, COLLECTIONS[k] ?? k, n])];
@@ -73,18 +90,20 @@ async function run(next, push = true) {
   if (state.offset === 0) {
     $('results').replaceChildren();
     $('more').hidden = true;
+    $('spelling').hidden = true;
   }
   if (push && state.offset === 0) {
-    history.pushState(null, '', `?${new URLSearchParams({ q: state.q, ...(state.tab && { in: state.tab }) })}`);
+    history.pushState(null, '', `?${new URLSearchParams({ q: state.q, ...(state.tab && { in: state.tab }), ...(state.exact && { exact: 1 }) })}`);
   }
   if (!state.q) { $('status').textContent = ''; $('tabs').replaceChildren(); return; }
   try {
     const q = state.tab ? `in:${state.tab} ${state.q}` : state.q;
-    const data = await get('/api/search', { q, offset: state.offset });
+    const data = await get('/api/search', { q, offset: state.offset, ...(state.exact && { exact: 1 }) });
     if (id !== request) return;  // 더 늦게 보낸 검색이 있으면 이 응답은 버린다.
     if (!state.tab) tabs = data.collections;
     else if (!Object.keys(tabs).length) tabs = data.collections;
     renderTabs();
+    renderSpelling(data);
     const missing = data.missing.length ? ` · 색인에 없는 단어: ${data.missing.join(', ')}` : '';
     $('status').textContent = (data.total ? `${data.total}건` : '검색 결과가 없습니다. 다른 단어로 검색해 보세요.') + missing;
     $('results').append(...data.results.map((r) => card(r, data.search_id)));
@@ -97,7 +116,7 @@ async function run(next, push = true) {
 function fromUrl() {
   const params = new URLSearchParams(location.search);
   tabs = {};
-  run({ q: params.get('q') ?? '', tab: params.get('in') ?? '', offset: 0 }, false);
+  run({ q: params.get('q') ?? '', tab: params.get('in') ?? '', offset: 0, exact: params.get('exact') === '1' }, false);
 }
 
 let timer;
@@ -112,7 +131,7 @@ $('q').addEventListener('input', () => {
 $('form').addEventListener('submit', (event) => {
   event.preventDefault();
   tabs = {};
-  run({ q: $('q').value.trim(), tab: '', offset: 0 });
+  run({ q: $('q').value.trim(), tab: '', offset: 0, exact: false });
 });
 $('more').onclick = () => run({ ...state, offset: state.offset + 10 });
 addEventListener('popstate', fromUrl);

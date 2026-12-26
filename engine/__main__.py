@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .crawler import Crawler, normalize_url
-from .evaluate import ABLATIONS, evaluate, known_items, simulate
+from .evaluate import ABLATIONS, evaluate, evaluate_spelling, known_items, simulate
 from .feedback import FeedbackLog
 from .graph import demo_graph
 from .index import Index, build
@@ -30,6 +30,7 @@ def main():
     s = commands.add_parser("search", help="검색")
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=10)
+    s.add_argument("--exact", action="store_true", help="오타를 교정하지 않음")
     v = commands.add_parser("serve", help="웹 서버 실행")
     v.add_argument("--port", type=int, default=8000)
     v.add_argument("--no-log", action="store_true", help="검색과 클릭을 기록하지 않음")
@@ -79,7 +80,11 @@ def main():
         parser.error("색인이 없습니다. 먼저 'crawl'과 'index'를 실행하세요.")
     if args.command == "search":
         engine = SearchEngine(Index(index_root), lambda: Store(db))
-        found = engine.search(args.query, args.limit)
+        found = engine.search(args.query, args.limit, exact=args.exact)
+        if found["corrected"]:
+            print(f"'{found['corrected']}'(으)로 검색했습니다. 원래대로: --exact")
+        if found["suggestion"]:
+            print(f"혹시 이것을 찾으셨나요? {found['suggestion']}")
         print(f"{found['total']}건")
         for rank, r in enumerate(found["results"], 1):
             print(f"\n{rank}. {r['title']}  [{r['score']}]\n   {unquote(r['url'])}")
@@ -108,6 +113,9 @@ def main():
         for name, weights in ABLATIONS.items():
             m = evaluate(index, items, weights)
             print(f"{m['MRR@10']:8.4f} {m['Recall@10']:10.4f}  {name}")
+        print("\n오타 교정 (만들어 낸 오타)")
+        for name, value in evaluate_spelling(SearchEngine(index).spell, 500).items():
+            print(f"{value:8.1%}  {name}")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from .semantic import dot, nearest, unit
 from .feedback import query_key
 from .query import compound_grams, parse, splits, variants
+from .spell import SpellChecker
 from .text import is_hangul, normalize, stem, words
 
 DEFAULT_WEIGHTS = {
@@ -40,6 +41,8 @@ class SearchEngine:
         # PageRank는 분포가 치우쳐 있어 '평균의 몇 배인가'에 로그를 취해 쓴다.
         self.authority = [math.log2(1 + d["pagerank"] * n) for d in index.docs]
         self.centers = index.centers()
+        self.spell = SpellChecker({t: entry[2] for t, entry in index.lexicon.items()
+                                   if t[0] != "~" and ":" not in t})
         self.titles = sorted((normalize(d["title"]), i) for i, d in enumerate(index.docs))
 
     # ---------- 후보 추출 ----------
@@ -224,9 +227,36 @@ class SearchEngine:
         return focus * min(1.0, math.log1p(n) / math.log1p(20))
 
     # ---------- 결과 조립 ----------
-    def search(self, raw, limit=10, offset=0):
-        q = parse(raw)
+    def _correct(self, raw, missing):
+        """(고친 질의, 자판 실수로 확신하는가, 자동으로 바꿔도 되는가). 못 고치면 질의는 None.
+
+        색인에 전혀 없는 단어만 고친다.
+        """
+        fixed, certain, safe = normalize(raw), True, True
+        for word in missing:
+            better = self.spell.correct(word) or self.spell.correct(stem(word))
+            if better:
+                certain &= self.spell.same_keys(word, better)
+                safe &= self.spell.safe_to_replace(word, better)
+                fixed = re.sub(rf"(?<![가-힣a-z0-9]){re.escape(word)}(?![가-힣a-z0-9])",
+                               lambda _: better, fixed)
+        return (fixed if fixed != normalize(raw) else None), certain, safe
+
+    def search(self, raw, limit=10, offset=0, exact=False):
+        """exact=True면 오타 교정을 하지 않는다."""
+        used, suggestion = raw if exact else self.spell.fix_layout(raw), None
+        q = parse(used)
         ranked, missing = self.rank(q)
+        if missing and not exact:
+            fixed, certain, safe = self._correct(used, missing)
+            if fixed:
+                fixed_q = parse(fixed)
+                fixed_ranked, fixed_missing = self.rank(fixed_q)
+                # 확신이 없거나 다른 단어로 찾은 결과가 이미 있으면 바꾸지 않고 제안만 한다.
+                if fixed_ranked and (certain or safe and not ranked):
+                    used, q, ranked, missing = fixed, fixed_q, fixed_ranked, fixed_missing
+                elif fixed_ranked:
+                    suggestion = fixed
         ordered = self._diversify(ranked)
         store = self.store_factory() if self.store_factory else None
         try:
@@ -234,7 +264,8 @@ class SearchEngine:
         finally:
             if store:
                 store.close()
-        return {"query": raw, "words": q.words, "missing": missing, "total": len(ranked),
+        return {"query": raw, "corrected": used if used != raw else None,
+                "suggestion": suggestion, "words": q.words, "missing": missing, "total": len(ranked),
                 "wants_fresh": q.wants_fresh, "results": results,
                 "collections": dict(Counter(self.index.docs[r[0]]["collection"]
                                             for r in ranked).most_common())}

@@ -1,4 +1,5 @@
 import json
+import random
 import tempfile
 import threading
 import unittest
@@ -18,6 +19,7 @@ from engine.search import SearchEngine, freshness, snippet
 from engine.server import App, make_server
 from engine import semantic
 from engine.simhash import DuplicateFinder
+from engine.spell import SpellChecker, keys
 from engine.store import Store
 from engine.text import normalize, stem, words
 
@@ -49,6 +51,10 @@ class HtmlTest(unittest.TestCase):
     def test_skips_nested_navigation_role(self):
         page = Page('<div role=navigation>a<div>b</div>c</div><div>본문</div>')
         self.assertEqual(page.text, "본문")
+
+    def test_boilerplate_is_dropped_unless_it_is_everything(self):
+        self.assertEqual(Page("<header>메뉴 검색</header><p>본문</p>").text, "본문")
+        self.assertEqual(Page("<form>본문<script>x</script></form>").text, "본문")
 
 
 class CrawlerTest(unittest.TestCase):
@@ -204,6 +210,18 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.engine.search("김치 우주선")["missing"], ["우주선"])
         self.assertEqual(self.engine.suggest("검색"), ["검색엔진의 구조"])
 
+    def test_spelling_is_applied_only_when_safe(self):
+        found = self.engine.search("rlacl")  # 김치
+        self.assertEqual((found["corrected"], found["total"]), ("김치", 2))
+        self.assertEqual(self.engine.search("rlacl", exact=True)["total"], 0)
+        # 짧은 단어의 오타는 다른 정상 단어일 수 있어 결과가 없어도 제안만 한다.
+        found = self.engine.search("김처")
+        self.assertEqual((found["total"], found["suggestion"]), (0, "김치"))
+        # 다른 단어로 결과가 있으면 바꾸지 않고 제안한다.
+        found = self.engine.search("김치 자동처")
+        self.assertIsNone(found["corrected"])
+        self.assertEqual(found["suggestion"], "김치 자동차")
+
     def test_clicks_change_ranking_through_the_server(self):
         log = FeedbackLog(":memory:")
         self.addCleanup(log.close)
@@ -297,6 +315,37 @@ class SemanticTest(unittest.TestCase):
             self.assertEqual(found("자동차"), {"s0.com", "s1.com", "s2.com"})
             self.assertEqual(found("자동차 -승용차"), {"s0.com"})
             self.assertEqual(found("자동차 site:s2.com"), {"s2.com"})
+
+
+class SpellTest(unittest.TestCase):
+    checker = SpellChecker({"검색": 50, "검색엔진": 20, "google": 30, "데이터": 40, "데이트": 3,
+                            "희귀어": 1})
+
+    def test_keys(self):
+        self.assertEqual(keys("검색"), "rjator")
+        self.assertEqual(keys("값의"), "rkqtdml")
+        self.assertEqual(keys("ㅎㅐㅐ힏"), "google")
+
+    def test_layout_and_typos(self):
+        for typed, wanted in (("rjator", "검색"), ("검섹", "검색"), ("검색앤진", "검색엔진"),
+                              ("goggle", "google"), ("googel", "google"), ("우주선", None),
+                              ("희귀아", None), ("ㄱ", None)):
+            self.assertEqual(self.checker.correct(typed), wanted, typed)
+        self.assertEqual(self.checker.fix_layout("해ㅐ힏 검색ㅋㅋ"), "google 검색ㅋㅋ")
+
+    def test_pruned_search_equals_brute_force(self):
+        def distance(a, b):
+            rows = [list(range(len(b) + 1))]
+            for depth in range(len(a)):
+                rows.append(SpellChecker._row(rows, a, depth, b))
+            return rows[-1][-1]
+        rng = random.Random(3)
+        words = {"".join(rng.choices("asdf", k=rng.randint(2, 7))): 2 for _ in range(300)}
+        checker = SpellChecker(words)
+        for _ in range(30):
+            typed = "".join(rng.choices("asdf", k=5))
+            self.assertEqual(dict(checker._within(typed, 1)),
+                             {w: d for w in checker.sorted if (d := distance(w, typed)) <= 1})
 
 
 class FeedbackTest(unittest.TestCase):

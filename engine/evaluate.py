@@ -10,7 +10,10 @@ from collections import Counter, defaultdict
 from .feedback import Stats, query_key
 from .query import parse
 from .search import DEFAULT_WEIGHTS, SearchEngine
-from .text import normalize
+from .spell import LETTERS, NEIGHBORS
+from .text import is_hangul, normalize
+
+JAMO = {k: c for c, k in reversed(LETTERS.items()) if len(k) == 1}
 
 ABLATIONS = {
     "전체": {},
@@ -42,6 +45,56 @@ def known_items(index, store, sample=200, seed=7):
     rng = random.Random(seed)
     items = [(rng.choice(sorted(anchors)), doc) for doc, anchors in sorted(by_doc.items())]
     return rng.sample(items, min(sample, len(items)))
+
+
+def evaluate_spelling(checker, sample=1000, seed=7):
+    """오타를 만들어 되돌리는 비율과, 처음 보는 멀쩡한 단어를 잘못 바꾸는 비율.
+
+    오타는 실제 사용자의 것이 아니라 키 하나를 무작위로 틀리게 만든 것이다.
+    """
+    rng = random.Random(seed)
+    words = [(k, w) for k, (_, w) in sorted(checker.best.items())
+             if k.isascii() and k.isalpha() and len(k) >= 5]
+    words = rng.sample(words, min(sample, len(words)))
+    fixed = auto_fixed = hidden = changed = auto_changed = 0
+    for k, word in words:
+        typo = make_typo(k, rng)
+        if typo in checker.best:  # 우연히 다른 실제 단어가 된 오타는 알아챌 수 없다.
+            hidden += 1
+        elif checker.correct(restore(typo, word)) == word:
+            fixed += 1
+            auto_fixed += checker.safe_to_replace(typo, word)
+        # 이 단어를 사전에서 지웠을 때 = 색인에 없는 정상 단어를 검색했을 때
+        # '검색을 -> 검색'처럼 한쪽이 다른 쪽을 포함하면 뜻이 달라지지 않은 것으로 본다.
+        other = checker.correct(word, exclude={k})
+        if other and other not in word and word not in other:
+            changed += 1
+            auto_changed += checker.safe_to_replace(word, other)
+    n = len(words) or 1
+    return {"오타를 바르게 고침 (제안 포함)": fixed / n, "  그중 자동으로 고침": auto_fixed / n,
+            "오타가 우연히 실제 단어가 됨": hidden / n,
+            "멀쩡한 단어에 다른 단어를 권함 (제안 포함)": changed / n,
+            "  그중 자동으로 바꿔 버림": auto_changed / n}
+
+
+def restore(typo, word):
+    """한글 단어의 오타를 한글로 표시한다. 낱자로 풀어 써도 입력열은 같다."""
+    return "".join(JAMO[c] for c in typo) if is_hangul(word) else typo
+
+
+def make_typo(k, rng):
+    while True:
+        i, kind = rng.randrange(len(k)), rng.choice(("neighbor", "drop", "double", "swap"))
+        if kind == "neighbor":
+            typo = k[:i] + rng.choice(sorted(NEIGHBORS[k[i]])) + k[i + 1:]
+        elif kind == "drop":
+            typo = k[:i] + k[i + 1:]
+        elif kind == "double":
+            typo = k[:i] + k[i] + k[i:]
+        else:
+            typo = k[:i] + k[i:i + 2][::-1] + k[i + 2:]
+        if typo != k:
+            return typo
 
 
 def evaluate(index, items, weights=None, k=10):

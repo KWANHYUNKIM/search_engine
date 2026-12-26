@@ -77,6 +77,14 @@ Panda, Penguin, Hummingbird, Helpful content는 별도 시스템으로는 은퇴
 
 C1~C3은 초록과 요약으로 확인했으며 논문 전문을 읽지는 않았습니다.
 
+## 오타 교정
+
+- 구글은 하루 질의 10개 중 1개꼴로 철자가 틀린다고 밝혔습니다. 예전에는 자판에서 가까운 키를 보고 추정했고, 이후 심층 신경망을 도입했습니다. [S1]
+- 네이버는 한/영 키를 잘못 두고 친 `spdlqj`(네이버) 같은 입력을 바꿔 주는 API를 제공합니다. [S2]
+- 네이버는 2018년 AI 기반 교정 시스템 AIQSpell을 발표하며 교정량이 43% 늘었다고 밝혔습니다. 그 전에는 자음과 모음을 분해해 비슷한 단어를 찾는 방식이었다고 합니다. [S3][S4]
+
+S1~S4는 검색 결과의 요약으로 확인했으며 원문 전체를 읽지는 않았습니다.
+
 ## 공통점: 다단계 깔때기
 
 이 엔진은 세 회사 자료를 바탕으로 다음 구조를 택했습니다.
@@ -99,4 +107,8 @@ C1~C3은 초록과 요약으로 확인했으며 논문 전문을 읽지는 않�
 - [C1] [Joachims 외, Unbiased Learning-to-Rank with Biased Feedback (WSDM 2017)](https://arxiv.org/abs/1608.04468)
 - [C2] [Wang 외, Position Bias Estimation for Unbiased Learning to Rank in Personal Search (WSDM 2018)](https://research.google/pubs/position-bias-estimation-for-unbiased-learning-to-rank-in-personal-search/)
 - [C3] [Position bias in features (2024)](https://arxiv.org/abs/2402.02626)
+- [S1] [Google: The ABCs of spelling in Google Search](https://blog.google/products/search/abcs-spelling-google-search/)
+- [S2] [네이버 API Hub: 오타 변환](https://api.ncloud-docs.com/docs/naver-api-hub-search-errata.md)
+- [S3] [네이버 보도자료: 검색어 교정 시스템](https://navercorp.com/media/pressReleasesDetail?seq=29859)
+- [S4] [더팩트: 검색창은 내 오타를 어떻게 알아들을까?](https://news.tf.co.kr/read/economy/2294497.htm)
 - [R1] [Cormack 외, Reciprocal Rank Fusion (SIGIR 2009)](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf)
