@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>검색엔진</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1><a href="/">검색엔진</a></h1>
+    <form id="form" role="search">
+      <input id="q" name="q" type="search" list="suggestions" maxlength="200"
+             autocomplete="off" autofocus aria-label="검색어" placeholder="검색어를 입력하세요">
+      <datalist id="suggestions"></datalist>
+      <button>검색</button>
+    </form>
+    <nav id="tabs" aria-label="영역"></nav>
+  </header>
+  <main>
+    <p id="status" role="status"></p>
+    <ol id="results"></ol>
+    <button id="more" hidden>결과 더 보기</button>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

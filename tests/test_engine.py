@@ -1,0 +1,260 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import quote
+
+from engine.crawler import Crawler, check_public, normalize_url
+from engine.graph import GraphIndex, demo_graph
+from engine.html import Page
+from engine.index import Index, build, decode_postings, encode_postings
+from engine.pagerank import pagerank
+from engine.query import parse
+from engine.search import SearchEngine, freshness, snippet
+from engine.server import App, make_server
+from engine.simhash import DuplicateFinder
+from engine.store import Store
+from engine.text import normalize, stem, words
+
+
+class TextTest(unittest.TestCase):
+    def test_josa_and_english_stem(self):
+        self.assertEqual(stem("검색엔진을"), "검색엔진")
+        self.assertEqual(stem("서울에서는"), "서울")
+        self.assertEqual(stem("engines"), "engine")
+        self.assertEqual(stem("class"), "class")
+
+    def test_josa_after_latin_is_dropped(self):
+        self.assertEqual([w for w, _, _ in words(normalize("GPU를 쓰는 C++"))],
+                         ["gpu", "쓰는", "c++"])
+
+
+class HtmlTest(unittest.TestCase):
+    def test_extracts_content_and_metadata(self):
+        page = Page("""<html><head><title>제목 &amp; 부제</title>
+          <link rel=canonical href="/a"><meta name=robots content="noindex">
+          </head><body><nav><a href="/menu">메뉴</a></nav><p>본문<script>var x</script></p>
+          <a href="/b">링크 <b>글자</b></a><a rel=nofollow href="/c">광고</a></body></html>""")
+        self.assertEqual((page.title, page.canonical), ("제목 & 부제", "/a"))
+        self.assertTrue(page.noindex)
+        self.assertEqual(page.links, [("/menu", "메뉴"), ("/b", "링크 글자")])
+        self.assertNotIn("var x", page.text)
+        self.assertNotIn("메뉴", page.text)
+
+
+class CrawlerTest(unittest.TestCase):
+    def test_normalize_url(self):
+        self.assertEqual(normalize_url("HTTP://Ex.com:80/가?utm_source=x&b=1#top"),
+                         "http://ex.com/%EA%B0%80?b=1")
+        self.assertEqual(normalize_url("../b", "https://ex.com/a/c"), "https://ex.com/b")
+        self.assertIsNone(normalize_url("javascript:alert(1)"))
+        self.assertIsNone(normalize_url("http://ex.com:bad/"))
+
+    def test_private_addresses_are_refused(self):
+        for url in ("http://127.0.0.1/", "http://10.0.0.1/", "http://169.254.169.254/",
+                    "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                check_public(url)
+
+    def crawl(self, site, **options):
+        def fetch(url):
+            if url not in site:
+                raise urllib.error.HTTPError(url, 404, "", {}, None)
+            if isinstance(site[url], int):
+                raise urllib.error.HTTPError(url, site[url], "", {}, None)
+            fetched.append(url)
+            return url, "text/html", site[url]
+
+        fetched, store = [], Store(":memory:")
+        self.addCleanup(store.close)
+        Crawler(store, fetch=fetch, sleep=lambda s: None, log=lambda m: None,
+                **options).run(["https://a.com/"], 10)
+        return fetched, {p["url"] for p in store.pages()}, store
+
+    def test_respects_robots_hosts_and_noindex(self):
+        _, saved, _ = self.crawl({
+            "https://a.com/robots.txt": "User-agent: *\nDisallow: /private",
+            "https://a.com/": '<a href="/ok">1</a><a href="/private/x">2</a>'
+                              '<a href="https://b.com/">3</a><a href="/hidden">4</a>',
+            "https://a.com/ok": "ok", "https://a.com/private/x": "no",
+            "https://b.com/": "no", "https://a.com/hidden": "<meta name=robots content=noindex>",
+        }, hosts=["a.com"])
+        self.assertEqual(saved, {"https://a.com/", "https://a.com/ok"})
+
+    def test_canonical_is_stored_once(self):
+        _, saved, store = self.crawl({
+            "https://a.com/": '<a href="/x?v=1">1</a><a href="/x">2</a>',
+            "https://a.com/x?v=1": '<link rel=canonical href="/x">문서',
+            "https://a.com/x": "문서"})
+        self.assertEqual(saved, {"https://a.com/", "https://a.com/x"})
+        self.assertEqual({l["dst"] for l in store.links()}, {"https://a.com/x"})
+
+    def test_unavailable_robots_blocks_and_429_keeps_queue(self):
+        self.assertEqual(self.crawl({"https://a.com/robots.txt": 503,
+                                     "https://a.com/": "x"})[1], set())
+        _, saved, store = self.crawl({"https://a.com/": 429})
+        self.assertEqual(saved, set())
+        self.assertEqual([r["url"] for r in store.queued()], ["https://a.com/"])
+
+
+class IndexPartsTest(unittest.TestCase):
+    def test_postings_roundtrip(self):
+        postings = {0: {0: [0], 2: [1, 5, 300]}, 7: {1: [2]}, 1000: {2: [70000]}}
+        self.assertEqual(decode_postings(encode_postings(postings)), postings)
+
+    def test_pagerank(self):
+        ranks = pagerank([{2}, {2}, {0}, set()])
+        self.assertAlmostEqual(sum(ranks), 1)
+        self.assertEqual(max(range(4), key=ranks.__getitem__), 2)
+
+    def test_near_duplicate(self):
+        finder = DuplicateFinder()
+        text = [f"단어{i}" for i in range(400)]
+        self.assertIsNone(finder.add(1, text))
+        self.assertEqual(finder.add(2, text[:-1]), 1)
+        self.assertIsNone(finder.add(3, [f"다른{i}" for i in range(400)]))
+
+
+PAGES = [
+    ("https://blog.example.com/engine", "검색엔진의 구조", "검색엔진은 크롤러와 색인기로 나뉜다. 역색인이 핵심이다.", ""),
+    ("https://blog.example.com/rank", "랭킹 알고리즘", "검색 결과를 정렬한다. 자동차 엔진과는 관계가 없다.", ""),
+    ("https://car.example.com/engine", "자동차 엔진", "엔진은 연료를 태워 자동차를 움직인다.", ""),
+    ("https://food.example.com/kimchi", "김치찌개", "김치를 볶고 물을 넣어 끓인다.", "2020-01-01"),
+    ("https://food.example.com/new", "새 김치", "김치를 새로 담갔다.", "2999-01-01"),
+    ("https://copy.example.com/engine", "퍼온 글", "검색엔진은 크롤러와 색인기로 나뉜다. 역색인이 핵심이다.", ""),
+]
+
+
+class SearchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.factory = staticmethod(lambda: Store(cls.root / "store.db"))
+        store = cls.factory()
+        for url, title, text, published in PAGES:
+            links = [("https://food.example.com/kimchi", "얼큰한 국물")] if "car" in url else []
+            store.save_page(url, title, text, published, links=links)
+        cls.stats = build(store, cls.root / "index")
+        store.close()
+        cls.engine = SearchEngine(Index(cls.root / "index"), cls.factory)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def urls(self, q):
+        return [r["url"].split("//")[1] for r in self.engine.search(q)["results"]]
+
+    def test_josa_variation_matches(self):
+        self.assertEqual(self.urls("역색인을"), ["blog.example.com/engine"])
+
+    def test_compound_part_matches_below_exact(self):
+        urls = self.urls("엔진")
+        self.assertEqual(urls[0], "car.example.com/engine")
+        self.assertIn("blog.example.com/engine", urls)
+
+    def test_phrase_exclusion_and_site(self):
+        self.assertEqual(set(self.urls('"자동차 엔진"')),
+                         {"car.example.com/engine", "blog.example.com/rank"})
+        self.assertEqual(self.urls('"연료를 자동차를"'), [])  # 둘 다 있지만 떨어져 있다
+        self.assertNotIn("car.example.com/engine", self.urls("엔진 -연료"))
+        self.assertEqual(self.urls("엔진 site:car.example.com"), ["car.example.com/engine"])
+
+    def test_excluded_only_matches_nothing(self):
+        self.assertEqual(self.urls("-엔진"), [])
+
+    def test_anchor_text_finds_target(self):
+        self.assertEqual(self.urls("얼큰한 국물"), ["food.example.com/kimchi"])
+
+    def test_duplicates_are_collapsed(self):
+        self.assertEqual(self.stats["duplicates"], 1)
+
+    def test_freshness_only_when_wanted(self):
+        self.assertEqual(self.urls("최신 김치")[0], "food.example.com/new")
+        self.assertFalse(self.engine.search("김치")["wants_fresh"])
+
+    def test_missing_words_reported_and_suggest(self):
+        self.assertEqual(self.engine.search("김치 우주선")["missing"], ["우주선"])
+        self.assertEqual(self.engine.suggest("검색"), ["검색엔진의 구조"])
+
+    def test_server(self):
+        server = make_server(App(self.root / "index", self.factory), port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urllib.request.urlopen(f"{base}/api/search?q={quote('김치')}") as r:
+                self.assertEqual(json.load(r)["total"], 2)
+            with urllib.request.urlopen(base + "/") as r:
+                self.assertIn(b"<form", r.read())
+            for path, code in (("/api/search?q=a&limit=x", 400), ("/api/graph?q=(", 400),
+                               ("/../README.md", 404)):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(base + path)
+                self.assertEqual(caught.exception.code, code)
+                caught.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class HelpersTest(unittest.TestCase):
+    def test_empty_index(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(":memory:")
+            self.addCleanup(store.close)
+            build(store, root)
+            self.assertEqual(SearchEngine(Index(root)).search("아무거나")["results"], [])
+
+    def test_snippet_keeps_text_intact(self):
+        parts = snippet("가나다 " * 100 + "검색엔진을 만든다", ["검색엔진"])
+        self.assertIn(["검색엔진", True], parts)
+
+    def test_freshness_and_parse(self):
+        self.assertEqual(freshness("날짜 아님"), 0)
+        self.assertGreater(freshness("2999-01-01T00:00:00Z"), 0.99)
+        self.assertEqual(parse('-"가 나" 다').excluded, [["가", "나"]])
+
+
+class GraphTest(unittest.TestCase):
+    def test_weak_and_matches_figure_4_of_the_paper(self):
+        """friend:3이 아닌 결과를 2건까지만 허용하면 62는 빠진다."""
+        g = GraphIndex()
+        for key, id in ((100, 20), (90, 7), (80, 88), (70, 62), (60, 64)):
+            g.add_entity(id, key)
+            g.add("melanie", id)
+            g.add("marshall", id)
+        for id in (7, 64):
+            g.add("friend:3", id)
+        self.assertEqual(g.search(
+            "(weak-and (term friend:3 :optional-hits 2) (term melanie) (term mars*))"),
+            [20, 7, 88, 64])
+
+    def test_strong_or_reserves_a_share(self):
+        g = GraphIndex()
+        for id in range(1, 21):
+            g.add_entity(id, 100 - id)
+            g.add("all", id)
+        g.add("rare", 19)
+        g.add("rare", 20)
+        self.assertEqual(g.search("(strong-or all (term rare :optional-weight 0.4))", 5),
+                         [1, 2, 3, 19, 20])
+
+    def test_set_operators_and_apply(self):
+        g = demo_graph()
+        self.assertEqual(g.search("(and friend:1 friend:3)"), [2])
+        friends_of_friends = g.search("(difference (apply friend: friend:1) friend:1 name:하늘)")
+        self.assertEqual(set(friends_of_friends), {4, 5, 6})
+
+    def test_bad_queries(self):
+        for q in ("", "(", ")", "(and a", "(nope a)", "(and)", "()", "a b",
+                  "(or (term a :optional-weight 9))", "(apply x)", "(" * 5000):
+            with self.assertRaises(ValueError, msg=q[:20]):
+                demo_graph().search(q)
+
+
+if __name__ == "__main__":
+    unittest.main()

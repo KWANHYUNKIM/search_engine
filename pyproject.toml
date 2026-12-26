@@ -1,0 +1,9 @@
+[project]
+name = "search-engine"
+version = "0.1.0"
+description = "구글·네이버·메타의 공개된 검색 메커니즘을 직접 구현하며 배우는 검색엔진"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools]
+packages = ["engine"]

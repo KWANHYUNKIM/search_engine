@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #16181c);
+  --ink: light-dark(#1b1f24, #e6e8eb);
+  --muted: light-dark(#5c6670, #9aa4ae);
+  --line: light-dark(#d9dee3, #343a41);
+  --accent: light-dark(#0b57a4, #8ab8ee);
+  --mark: light-dark(#fff0b8, #5a4a10);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.6 system-ui, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+header, main { max-width: 46rem; margin: 0 auto; padding: 0 1rem; }
+header { padding-top: 1.5rem; }
+h1 { margin: 0 0 .75rem; font-size: 1.25rem; }
+h1 a { color: inherit; text-decoration: none; }
+form { display: flex; gap: .5rem; }
+input, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: .6rem .8rem; }
+input { flex: 1; min-width: 0; background: var(--bg); }
+button { background: none; cursor: pointer; }
+form button { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+nav { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .75rem; border-bottom: 1px solid var(--line); }
+nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: .4rem 0; color: var(--muted); }
+nav button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
+#status { color: var(--muted); font-size: .9rem; }
+ol { list-style: none; margin: 0; padding: 0; }
+li { margin-bottom: 1.75rem; overflow-wrap: anywhere; }
+h2 { margin: 0; font-size: 1.15rem; line-height: 1.4; }
+h2 a { color: var(--accent); text-decoration: none; }
+h2 a:hover { text-decoration: underline; }
+.url, details { color: var(--muted); font-size: .85rem; }
+li p { margin: .2rem 0; }
+mark { background: var(--mark); color: inherit; }
+summary { cursor: pointer; }
+table { margin-top: .4rem; border-collapse: collapse; }
+th { font-weight: normal; text-align: left; padding-right: 1rem; }
+td { text-align: right; font-variant-numeric: tabular-nums; }
+#more { display: block; margin: 0 auto 3rem; }
+#more[hidden] { display: none; }
