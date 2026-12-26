@@ -55,6 +55,16 @@ def variants(word):
     return result
 
 
+def splits(word):
+    """붙여 쓴 질의를 띄어 쓴 문서와 맞추기 위한 분할: 검색엔진 -> (검색, 엔진)
+
+    '검색결과'의 '과'처럼 조사가 아닌데 잘리는 경우가 있어 표면형도 함께 나눈다.
+    """
+    if not is_hangul(word):
+        return []
+    return sorted({(w[:i], w[i:]) for w in (word, stem(word)) for i in range(2, len(w) - 1)})
+
+
 def compound_grams(word):
     """복합어 안에 든 부분 단어('엔진' in '검색엔진')를 찾기 위한 바이그램."""
     s = stem(word)

@@ -24,7 +24,8 @@ def main():
     c.add_argument("--host", action="append", default=[],
                    help="수집을 허용할 호스트 (기본: 시작 URL의 호스트)")
     c.add_argument("--exclude", help="제외할 URL 정규식")
-    commands.add_parser("index", help="수집한 페이지로 색인 생성")
+    i = commands.add_parser("index", help="수집한 페이지로 색인 생성")
+    i.add_argument("--reparse", action="store_true", help="저장된 원본 HTML에서 본문을 다시 추출")
     s = commands.add_parser("search", help="검색")
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=10)
@@ -64,6 +65,8 @@ def main():
         return
     if args.command == "index":
         store = Store(db)
+        if args.reparse:
+            store.reparse()
         for key, value in build(store, index_root).items():
             print(f"{key:>15}: {value}")
         store.close()

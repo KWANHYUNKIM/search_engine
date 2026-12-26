@@ -11,6 +11,7 @@ CURRENT 파일이 사용 중인 세대를 가리킨다. 새 색인을 다 만든
 import json
 import mmap
 import os
+import re
 import shutil
 import time
 from collections import Counter, defaultdict
@@ -24,6 +25,8 @@ from .text import index_terms, normalize, words
 FIELDS = ("title", "anchor", "body")
 MAX_ANCHORS = 20  # 앵커 텍스트를 도배해도 이 이상은 반영하지 않는다.
 FIELD_GAP = 100   # 서로 다른 앵커가 이어진 구절로 매칭되지 않게 띄우는 간격
+
+TITLE_SUFFIX = re.compile(r"\s+[-|:·–—]\s+[^-|·–—]+$")
 
 COLLECTIONS = (
     ("news", ("news.", "yna.co.kr", "/news/")),
@@ -47,6 +50,18 @@ def source_of(url):
                     "medium.com") and first:
         return f"{p.netloc}/{first}"
     return p.netloc
+
+
+def title_suffixes(pages):
+    """사이트마다 제목 뒤에 반복해서 붙는 꼬리말(' - 위키백과, ...')을 통계로 찾는다."""
+    total, counts = Counter(), Counter()
+    for url, title in pages:
+        host = urlsplit(url).netloc
+        total[host] += 1
+        if m := TITLE_SUFFIX.search(title):
+            counts[host, m.group()] += 1
+    return {host: suffix for (host, suffix), n in counts.items()
+            if n >= 3 and n > total[host] / 2}
 
 
 def write_varint(out, n):
@@ -116,7 +131,9 @@ def build(store, root):
                     offset + count - 1)
         return count
 
+    suffixes = title_suffixes((p["url"], p["title"]) for p in store.pages())
     for page in store.pages():
+        title = page["title"].removesuffix(suffixes.get(urlsplit(page["url"]).netloc, ""))
         tokens = [w for w, _, _ in words(normalize(page["text"]))]
         doc = len(docs)
         original = finder.add(doc, tokens) if tokens else None
@@ -125,9 +142,9 @@ def build(store, root):
             continue
         by_url[page["url"]] = doc
         docs.append({
-            "url": page["url"], "title": page["title"], "published": page["published"],
+            "url": page["url"], "title": title, "published": page["published"],
             "collection": collection_of(page["url"]), "source": source_of(page["url"]),
-            "len": [add(doc, 0, page["title"]), 0, add(doc, 2, page["text"])]})
+            "len": [add(doc, 0, title), 0, add(doc, 2, page["text"])]})
 
     # 중복 문서로 향한 링크는 대표 문서의 것으로 합친다.
     target_of = by_url | duplicate_of

@@ -32,7 +32,8 @@ class Page(HTMLParser):
             self._in_title = True
         elif tag == "time" and not self.published:
             self.published = a.get("datetime", "")
-        if tag in SKIP:
+        # 건너뛰는 요소 안에 같은 태그가 중첩되면 함께 세어야 끝나는 지점을 맞출 수 있다.
+        if tag in SKIP or a.get("role") == "navigation" or tag in self._skip:
             self._skip.append(tag)
         elif tag == "a" and a.get("href"):
             self._end_link()

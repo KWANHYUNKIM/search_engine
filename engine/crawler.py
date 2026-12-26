@@ -179,7 +179,7 @@ class Crawler:
         if page.noindex:
             return "noindex"
         self.store.save_page(target, page.title or target, page.text, page.published,
-                             time.time(), links)
+                             time.time(), links, body)
         if target != url:
             self.store.enqueue(target, depth)
             self.store.mark(target, "canonical")

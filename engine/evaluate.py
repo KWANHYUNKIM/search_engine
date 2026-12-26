@@ -18,6 +18,7 @@ ABLATIONS = {
     "제목 일치 제외": {"title_exact": 0},
     "근접도 제외": {"proximity": 0},
     "복합어 매칭 제외": {"compound": 0},
+    "띄어쓰기 보정 제외": {"spaced": 0},
 }
 
 

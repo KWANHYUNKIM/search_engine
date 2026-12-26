@@ -1,16 +1,18 @@
 """검색: 후보 추출 -> 1차 랭킹(BM25F) -> 2차 랭킹(신호 결합) -> 다양성 -> 스니펫."""
 import math
+import re
 from bisect import bisect_left
 from collections import Counter
 from datetime import datetime, timezone
 
-from .query import compound_grams, parse, variants
-from .text import normalize, stem, words
+from .query import compound_grams, parse, splits, variants
+from .text import is_hangul, normalize, stem, words
 
 DEFAULT_WEIGHTS = {
     "field": (3.0, 2.0, 1.0),   # 제목, 앵커, 본문
     "b": (0.4, 0.3, 0.75),      # 필드별 길이 정규화
     "k1": 1.2,
+    "spaced": 0.9,              # '검색엔진' 질의가 '검색 엔진'과 맞을 때의 가중치
     "compound": 0.4,            # 복합어 부분 매칭의 가중치
     "min_match": 0.5,           # 질의 정보량(IDF 합) 중 문서가 가져야 하는 비율
     "title_exact": 3.0, "proximity": 2.0, "pagerank": 0.6, "source": 0.8, "freshness": 3.0,
@@ -48,6 +50,18 @@ class SearchEngine:
                 for f, positions in fields.items():
                     for pos in positions:
                         add(doc, f, pos, weight)
+
+        if self.w["spaced"]:
+            for left, right in splits(word):
+                if not (self.index.df(left) and self.index.df(right)):
+                    continue
+                rights = self.index.postings(right)
+                for doc, fields in self.index.postings(left).items():
+                    for f, positions in fields.items():
+                        after = set(rights.get(doc, {}).get(f, ()))
+                        for pos in positions:
+                            if pos + 1 in after:
+                                add(doc, f, pos, self.w["spaced"])
 
         grams = compound_grams(word)
         if grams and self.w["compound"]:
@@ -122,9 +136,10 @@ class SearchEngine:
 
     def _signals(self, q, matches, doc, in_source):
         d, w = self.index.docs[doc], self.w
-        title = [stem(t) for t, _, _ in words(normalize(d["title"]))]
-        exact = title[:len(q.words)] == [stem(t) for t in q.words]
-        coverage = len(q.words) / len(title) if exact else 0
+        # 띄어쓰기 차이를 무시하려고 붙여서 비교한다. 제목이 질의보다 길수록 점수가 준다.
+        title = "".join(stem(t) for t, _, _ in words(normalize(d["title"])))
+        wanted = "".join(stem(t) for t in q.words)
+        coverage = len(wanted) / len(title) if wanted and title.startswith(wanted) else 0
         signals = {
             "title_exact": w["title_exact"] * coverage,
             "proximity": w["proximity"] * self._proximity(q, matches, doc),
@@ -235,12 +250,13 @@ def snippet(text, query_words, width=160):
     lowered = "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
     spans = []
     for word in query_words:
-        needle, i = stem(word), 0
-        if len(needle) < 2:
-            needle = word
-        while len(spans) < 2000 and (i := lowered.find(needle, i)) >= 0:
-            spans.append((i, i + len(needle), word))
-            i += len(needle)
+        needle = stem(word) if len(stem(word)) > 1 else word
+        # '검색엔진'으로 찾아도 '검색 엔진'을 강조한다.
+        pattern = " ?".join(map(re.escape, needle)) if is_hangul(needle) else re.escape(needle)
+        for m in re.finditer(pattern, lowered):
+            spans.append((*m.span(), word))
+            if len(spans) >= 2000:
+                break
     spans.sort()
     start, best = 0, 0
     for i, (begin, _, _) in enumerate(spans):

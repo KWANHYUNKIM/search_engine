@@ -10,7 +10,7 @@ from urllib.parse import quote
 from engine.crawler import Crawler, check_public, normalize_url
 from engine.graph import GraphIndex, demo_graph
 from engine.html import Page
-from engine.index import Index, build, decode_postings, encode_postings
+from engine.index import Index, build, decode_postings, encode_postings, title_suffixes
 from engine.pagerank import pagerank
 from engine.query import parse
 from engine.search import SearchEngine, freshness, snippet
@@ -43,6 +43,10 @@ class HtmlTest(unittest.TestCase):
         self.assertEqual(page.links, [("/menu", "메뉴"), ("/b", "링크 글자")])
         self.assertNotIn("var x", page.text)
         self.assertNotIn("메뉴", page.text)
+
+    def test_skips_nested_navigation_role(self):
+        page = Page('<div role=navigation>a<div>b</div>c</div><div>본문</div>')
+        self.assertEqual(page.text, "본문")
 
 
 class CrawlerTest(unittest.TestCase):
@@ -101,6 +105,18 @@ class CrawlerTest(unittest.TestCase):
 
 
 class IndexPartsTest(unittest.TestCase):
+    def test_title_suffix_needs_repetition(self):
+        pages = [(f"https://a.com/{i}", f"문서{i} - 사이트") for i in range(3)]
+        self.assertEqual(title_suffixes(pages), {"a.com": " - 사이트"})
+        self.assertEqual(title_suffixes(pages[:2]), {})
+
+    def test_reparse_uses_saved_html(self):
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        store.save_page("https://a.com/", "옛 제목", "옛 본문", html="<title>새</title><p>본문")
+        store.reparse()
+        self.assertEqual([p["title"] + p["text"] for p in store.pages()], ["새본문"])
+
     def test_postings_roundtrip(self):
         postings = {0: {0: [0], 2: [1, 5, 300]}, 7: {1: [2]}, 1000: {2: [70000]}}
         self.assertEqual(decode_postings(encode_postings(postings)), postings)
@@ -156,6 +172,11 @@ class SearchTest(unittest.TestCase):
         urls = self.urls("엔진")
         self.assertEqual(urls[0], "car.example.com/engine")
         self.assertIn("blog.example.com/engine", urls)
+
+    def test_joined_query_matches_spaced_text(self):
+        self.assertEqual(self.urls("검색결과"), ["blog.example.com/rank"])
+        top = self.engine.search("자동차엔진")["results"][0]
+        self.assertEqual(top["signals"]["title_exact"], 3.0)
 
     def test_phrase_exclusion_and_site(self):
         self.assertEqual(set(self.urls('"자동차 엔진"')),
