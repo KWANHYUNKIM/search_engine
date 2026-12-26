@@ -5,6 +5,7 @@ from bisect import bisect_left
 from collections import Counter
 from datetime import datetime, timezone
 
+from .semantic import dot, nearest, unit
 from .query import compound_grams, parse, splits, variants
 from .text import is_hangul, normalize, stem, words
 
@@ -16,6 +17,9 @@ DEFAULT_WEIGHTS = {
     "compound": 0.4,            # 복합어 부분 매칭의 가중치
     "min_match": 0.5,           # 질의 정보량(IDF 합) 중 문서가 가져야 하는 비율
     "title_exact": 3.0, "proximity": 2.0, "pagerank": 0.6, "source": 0.8, "freshness": 3.0,
+    "semantic": 1.0,            # 의미 유사도(0~1)에 곱하는 가중치
+    "radius": 0.6,              # 질의와의 코사인 거리가 이 안인 문서만 의미 후보로 쓴다
+    "nprobe": 6,                # 질의와 가까운 군집 몇 개를 읽을지
 }
 RERANK = 200          # 1차 랭킹 상위 몇 개를 정밀 평가할지
 MAX_PER_SOURCE = 2    # 상위 결과에서 한 출처가 차지할 수 있는 자리
@@ -31,6 +35,7 @@ class SearchEngine:
         self.source_docs = Counter(d["source"] for d in index.docs)
         # PageRank는 분포가 치우쳐 있어 '평균의 몇 배인가'에 로그를 취해 쓴다.
         self.authority = [math.log2(1 + d["pagerank"] * n) for d in index.docs]
+        self.centers = index.centers()
         self.titles = sorted((normalize(d["title"]), i) for i, d in enumerate(index.docs))
 
     # ---------- 후보 추출 ----------
@@ -94,6 +99,26 @@ class SearchEngine:
         return (all(self._has_phrase(matches, doc, p) for p in q.phrases)
                 and not any(self._has_phrase(matches, doc, p) for p in q.excluded))
 
+    def _semantic(self, q, idf):
+        """{doc: 코사인 유사도}. 메타의 (nn :radius r :nprobe n)에 해당한다."""
+        if not self.w["semantic"] or not self.centers:
+            return {}
+        total = [0.0] * self.index.stats["dims"]
+        for word in idf:
+            for term, weight in variants(word).items():
+                if v := self.index.term_vector(term):
+                    total = [t + idf[word] * weight * x for t, x in zip(total, v)]
+        vector = unit(total)
+        if not vector:
+            return {}
+        found = {}
+        for c in nearest(self.centers, vector, self.w["nprobe"]):
+            for doc in self.index.postings(f"nn:{c}"):
+                similarity = dot(vector, self.index.doc_vector(doc))
+                if similarity >= 1 - self.w["radius"]:
+                    found[doc] = similarity
+        return found
+
     # ---------- 1차 랭킹 ----------
     def _bm25f(self, fields, lengths):
         """여러 필드의 등장 횟수를 먼저 합친 뒤 한 번만 포화시킨다(BM25F)."""
@@ -114,24 +139,27 @@ class SearchEngine:
         missing = [w for w in q.words if w not in idf]
         required = self.w["min_match"] * sum(idf.values())
 
+        similar = self._semantic(q, idf)
         candidates = []
-        for doc in set().union(*(matches[w] for w in idf)):
+        for doc in set(similar).union(*(matches[w] for w in idf)):
             present = [w for w in idf if doc in matches[w]]
-            if sum(idf[w] for w in present) < required or not self._allowed(q, matches, doc):
+            enough = present and sum(idf[w] for w in present) >= required
+            if not (enough or doc in similar) or not self._allowed(q, matches, doc):
                 continue
             lengths = self.index.docs[doc]["len"]
             score = sum(idf[w] * self._bm25f(matches[w][doc], lengths) for w in present)
-            candidates.append((score, doc))
+            candidates.append((score + self.w["semantic"] * similar.get(doc, 0), doc))
         candidates.sort(key=lambda c: (-c[0], c[1]))
 
         # ---------- 2차 랭킹 ----------
         in_source = Counter(self.index.docs[doc]["source"] for _, doc in candidates)
         ranked = []
         for score, doc in candidates[:RERANK]:
-            signals = {"bm25": score, **self._signals(q, matches, doc, in_source)}
+            meaning = self.w["semantic"] * similar.get(doc, 0)
+            signals = {"bm25": score - meaning, "semantic": meaning, **self._signals(q, matches, doc, in_source)}
             ranked.append((doc, sum(signals.values()), signals))
         ranked.sort(key=lambda r: (-r[1], r[0]))
-        ranked += [(doc, score, {"bm25": score}) for score, doc in candidates[RERANK:]]
+        ranked += [(doc, score, {"first_stage": score}) for score, doc in candidates[RERANK:]]
         return ranked, missing
 
     def _signals(self, q, matches, doc, in_source):

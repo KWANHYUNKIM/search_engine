@@ -15,6 +15,7 @@ from engine.pagerank import pagerank
 from engine.query import parse
 from engine.search import SearchEngine, freshness, snippet
 from engine.server import App, make_server
+from engine import semantic
 from engine.simhash import DuplicateFinder
 from engine.store import Store
 from engine.text import normalize, stem, words
@@ -220,6 +221,49 @@ class SearchTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class SemanticTest(unittest.TestCase):
+    @staticmethod
+    def postings(texts, field=2):
+        result = {}
+        for doc, text in enumerate(texts):
+            for pos, word in enumerate(text.split()):
+                result.setdefault(word, {}).setdefault(doc, {}).setdefault(field, []).append(pos)
+        return result
+
+    def test_words_in_the_same_context_become_close(self):
+        terms, vectors, _ = semantic.train(self.postings([
+            "자동차 바퀴 도로", "승용차 바퀴 도로", "자동차 도로 운전", "승용차 운전 바퀴",
+            "김치 배추 양념", "김치 배추 소금", "배추 양념 소금", "김치 양념 소금"]), 8, dims=2)
+        v = {t: semantic.unit(x) for t, x in zip(terms, vectors)}
+        self.assertGreater(semantic.dot(v["자동차"], v["승용차"]), 0.9)
+        self.assertLess(semantic.dot(v["자동차"], v["김치"]), 0.3)
+
+    def test_anchor_text_is_not_used_for_training(self):
+        self.assertEqual(semantic.train(self.postings(["가 나", "가 다", "나 다", "라"], 1), 4)[0], [])
+
+    def test_semantic_candidates_obey_filters(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(":memory:")
+            self.addCleanup(store.close)
+            # 문서 12개는 4차원이 되므로 주제도 4개로 맞춘다.
+            topics = [("자동차", "승용차", "바퀴 운전 주행 연료"), ("김치", "깍두기", "배추 양념 소금 발효"),
+                      ("축구", "풋살", "선수 경기 심판 득점"), ("바둑", "장기", "대국 기사 승부 수읽기")]
+            texts = [f"{names} {context}" for a, b, context in topics
+                     for names in (a, f"{a} {b}", b)]
+            for i, text in enumerate(texts):
+                store.save_page(f"https://s{i}.com/", f"문서{i}", text)
+            build(store, root)
+            engine = SearchEngine(Index(root), weights={"nprobe": 99})
+
+            def found(q):
+                return {r["source"] for r in engine.search(q)["results"]}
+
+            # s2에는 '자동차'가 없지만 문맥이 같아서 찾는다.
+            self.assertEqual(found("자동차"), {"s0.com", "s1.com", "s2.com"})
+            self.assertEqual(found("자동차 -승용차"), {"s0.com"})
+            self.assertEqual(found("자동차 site:s2.com"), {"s2.com"})
 
 
 class HelpersTest(unittest.TestCase):

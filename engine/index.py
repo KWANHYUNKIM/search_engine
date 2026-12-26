@@ -4,6 +4,7 @@
   postings.bin  term별 posting list. 문서 번호와 위치를 '이전 값과의 차이'로 바꿔
                 varint로 저장하므로 대부분의 숫자가 1바이트가 된다.
   lexicon.json  term -> [시작 오프셋, 바이트 길이, 문서 수]
+  vectors.bin   단어, 문서, 군집 중심의 의미 벡터(float32)
   docs.json     문서 메타데이터(정방향 색인)와 통계
 CURRENT 파일이 사용 중인 세대를 가리킨다. 새 색인을 다 만든 뒤 이 파일만 바꾸므로
 색인하는 도중에도 검색은 이전 세대로 계속 동작한다.
@@ -18,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import semantic
 from .pagerank import pagerank
 from .simhash import DuplicateFinder
 from .text import index_terms, normalize, words
@@ -165,6 +167,13 @@ def build(store, root):
     for doc, rank in zip(docs, pagerank(out_links)):
         doc["pagerank"] = rank
 
+    terms, term_vectors, doc_vectors = semantic.train(postings, len(docs))
+    centers, assigned = semantic.cluster(doc_vectors)
+    for doc, c in enumerate(assigned):
+        if c is not None:
+            postings[f"nn:{c}"][doc] = {2: [0]}
+    dims = len(centers[0]) if centers else 0
+
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     generation = f"gen-{time.time_ns()}"
@@ -177,13 +186,17 @@ def build(store, root):
             f.write(data)
             lexicon[term] = [offset, len(data), len(postings[term])]
             offset += len(data)
+    (folder / "vectors.bin").write_bytes(
+        semantic.pack([*term_vectors, *doc_vectors, *centers], dims))
     n = len(docs)
     stats = {"docs": n, "duplicates": len(duplicate_of), "terms": len(lexicon),
-             "links": sum(map(len, out_links)), "postings_bytes": offset,
+             "links": sum(map(len, out_links)),
+             "dims": dims, "clusters": len(centers), "postings_bytes": offset,
              "avg_len": [sum(d["len"][f] for d in docs) / n if n else 0 for f in range(3)],
              "seconds": round(time.time() - started, 2)}
     _write_json(folder / "lexicon.json", lexicon)
-    _write_json(folder / "docs.json", {"docs": docs, "stats": stats})
+    _write_json(folder / "docs.json", {"docs": docs, "stats": stats,
+                                      "vector_terms": terms if dims else []})
     pointer = root / "CURRENT.tmp"
     pointer.write_text(generation)
     os.replace(pointer, root / "CURRENT")
@@ -203,10 +216,24 @@ class Index:
         self.lexicon = json.loads((folder / "lexicon.json").read_text("utf-8"))
         data = json.loads((folder / "docs.json").read_text("utf-8"))
         self.docs, self.stats = data["docs"], data["stats"]
+        self.vector_ids = {t: i for i, t in enumerate(data["vector_terms"])}
+        self.vectors = semantic.Vectors((folder / "vectors.bin").read_bytes(),
+                                        self.stats["dims"])
         with open(folder / "postings.bin", "rb") as f:
             # 빈 파일은 mmap할 수 없다.
             self.data = (mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
                          if self.stats["postings_bytes"] else b"")
+
+    def term_vector(self, term):
+        i = self.vector_ids.get(term)
+        return None if i is None else self.vectors[i]
+
+    def doc_vector(self, doc):
+        return self.vectors[len(self.vector_ids) + doc]
+
+    def centers(self):
+        start = len(self.vector_ids) + len(self.docs)
+        return [self.vectors[start + i] for i in range(self.stats["clusters"])]
 
     def df(self, term):
         return self.lexicon.get(term, (0, 0, 0))[2]

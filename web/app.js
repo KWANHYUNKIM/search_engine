@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const SIGNALS = {
-  bm25: '단어 일치 (BM25F)', title_exact: '제목 일치', proximity: '단어 근접도',
+  bm25: '단어 일치 (BM25F)', semantic: '의미 유사도', first_stage: '1차 랭킹', title_exact: '제목 일치', proximity: '단어 근접도',
   pagerank: '링크 권위 (PageRank)', source: '출처의 주제 집중도', freshness: '최신성',
 };
 const COLLECTIONS = { web: '웹문서', news: '뉴스', blog: '블로그', knowledge: '지식백과' };

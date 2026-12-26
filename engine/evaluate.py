@@ -13,7 +13,9 @@ from .text import normalize
 
 ABLATIONS = {
     "전체": {},
-    "BM25F만": {"title_exact": 0, "proximity": 0, "pagerank": 0, "source": 0},
+    "BM25F만": {"title_exact": 0, "proximity": 0, "pagerank": 0, "source": 0,
+              "semantic": 0},
+    "의미 검색 제외": {"semantic": 0},
     "PageRank 제외": {"pagerank": 0},
     "제목 일치 제외": {"title_exact": 0},
     "근접도 제외": {"proximity": 0},
