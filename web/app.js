@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const SIGNALS = {
-  bm25: '단어 일치 (BM25F)', semantic: '의미 유사도', first_stage: '1차 랭킹', title_exact: '제목 일치', proximity: '단어 근접도',
+  bm25: '단어 일치 (BM25F)', semantic: '의미 유사도', first_stage: '1차 랭킹',
+  clicks: '이 검색어에서의 클릭 반응', source_clicks: '출처의 클릭 반응', title_exact: '제목 일치', proximity: '단어 근접도',
   pagerank: '링크 권위 (PageRank)', source: '출처의 주제 집중도', freshness: '최신성',
 };
 const COLLECTIONS = { web: '웹문서', news: '뉴스', blog: '블로그', knowledge: '지식백과' };
@@ -15,7 +16,7 @@ function el(tag, text, attrs = {}) {
 }
 
 async function get(path, params) {
-  const response = await fetch(`${path}?${new URLSearchParams(params)}`);
+  const response = await fetch(`${path}?${new URLSearchParams(params)}`, { headers: { 'X-Search-UI': '1' } });
   const data = await response.json();
   if (!response.ok) throw new Error(data?.error ?? '요청에 실패했습니다');
   return data;
@@ -25,9 +26,22 @@ function readable(url) {
   try { return decodeURI(url); } catch { return url; }
 }
 
-function card(r) {
+function reportClick(searchId, url) {
+  // keepalive: 페이지를 떠나도 전송이 끊기지 않는다.
+  fetch('/api/click', {
+    method: 'POST', keepalive: true, headers: { 'X-Search-UI': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ search_id: searchId, url }),
+  }).catch(() => {});
+}
+
+function card(r, searchId) {
   const li = el('li'), h2 = el('h2'), p = el('p');
-  h2.append(el('a', r.title, { href: r.url }));
+  const link = el('a', r.title, { href: r.url });
+  if (searchId) {
+    link.addEventListener('click', () => reportClick(searchId, r.url));
+    link.addEventListener('auxclick', (e) => { if (e.button === 1) reportClick(searchId, r.url); });
+  }
+  h2.append(link);
   for (const [text, hit] of r.snippet) p.append(hit ? el('mark', text) : text);
   const details = el('details'), table = el('table');
   details.append(el('summary', `점수 ${r.score.toFixed(2)}`));
@@ -73,7 +87,7 @@ async function run(next, push = true) {
     renderTabs();
     const missing = data.missing.length ? ` · 색인에 없는 단어: ${data.missing.join(', ')}` : '';
     $('status').textContent = (data.total ? `${data.total}건` : '검색 결과가 없습니다. 다른 단어로 검색해 보세요.') + missing;
-    $('results').append(...data.results.map(card));
+    $('results').append(...data.results.map((r) => card(r, data.search_id)));
     $('more').hidden = state.offset + data.results.length >= data.total;
   } catch (error) {
     if (id === request) $('status').textContent = `검색하지 못했습니다: ${error.message}`;

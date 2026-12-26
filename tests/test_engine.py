@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from engine.crawler import Crawler, check_public, normalize_url
+from engine.feedback import FeedbackLog, Stats, query_key
 from engine.graph import GraphIndex, demo_graph
 from engine.html import Page
 from engine.index import Index, build, decode_postings, encode_postings, title_suffixes
@@ -203,6 +204,38 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.engine.search("김치 우주선")["missing"], ["우주선"])
         self.assertEqual(self.engine.suggest("검색"), ["검색엔진의 구조"])
 
+    def test_clicks_change_ranking_through_the_server(self):
+        log = FeedbackLog(":memory:")
+        self.addCleanup(log.close)
+        app = App(self.root / "index", self.factory, log)
+        server = make_server(app, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def call(path, body=None, headers={"X-Search-UI": "1"}):
+            data = json.dumps(body).encode() if body is not None else None
+            with urllib.request.urlopen(urllib.request.Request(base + path, data, headers)) as r:
+                return json.load(r)
+
+        path = f"/api/search?q={quote('김치')}"
+        try:
+            self.assertNotIn("search_id", call(path, headers={}))
+            second = call(path)["results"][1]["url"]
+            for _ in range(20):
+                sid = call(path)["search_id"]
+                self.assertTrue(call("/api/click", {"search_id": sid, "url": second})["saved"])
+            log.stats(0)
+            self.assertEqual(call(path)["results"][0]["url"], second)
+            for body, headers in (({"url": second}, {"X-Search-UI": "1"}), ([], {"X-Search-UI": "1"}),
+                                  ({"search_id": "x", "url": "y"}, {})):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    call("/api/click", body, headers)
+                self.assertEqual(caught.exception.code, 400)
+                caught.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_server(self):
         server = make_server(App(self.root / "index", self.factory), port=0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -264,6 +297,26 @@ class SemanticTest(unittest.TestCase):
             self.assertEqual(found("자동차"), {"s0.com", "s1.com", "s2.com"})
             self.assertEqual(found("자동차 -승용차"), {"s0.com"})
             self.assertEqual(found("자동차 site:s2.com"), {"s2.com"})
+
+
+class FeedbackTest(unittest.TestCase):
+    def test_position_bias_is_removed(self):
+        stats = Stats(eta=1.0)
+        stats.add("q", "top", "s", 1, views=100, clicks=30)
+        stats.add("q", "low", "s", 5, views=100, clicks=20)  # 덜 눌렸지만 훨씬 덜 보였다
+        self.assertGreater(stats.query_lift("q", "low"), stats.query_lift("q", "top"))
+        self.assertEqual(stats.source_lift("s"), 0)  # 출처가 하나면 비교할 대상이 없다
+        self.assertEqual(Stats().query_lift("q", "x"), 0)
+
+    def test_only_shown_results_are_counted_once(self):
+        log = FeedbackLog(":memory:")
+        self.addCleanup(log.close)
+        sid = log.shown("검색엔진을", [{"url": "u1", "source": "s"}, {"url": "u2", "source": "s"}])
+        self.assertFalse(log.clicked(sid, "https://attacker.example/"))
+        self.assertFalse(log.clicked("없는 id", "u2"))
+        self.assertTrue(log.clicked(sid, "u2"))
+        self.assertFalse(log.clicked(sid, "u2"))
+        self.assertGreater(log.stats(0).query_lift(query_key("검색 엔진"), "u2"), 0)
 
 
 class HelpersTest(unittest.TestCase):

@@ -67,6 +67,16 @@ Panda, Penguin, Hummingbird, Helpful content는 별도 시스템으로는 은퇴
 - 상위 K개 방식보다 **반경(radius) 방식**이 성능과 품질의 균형이 나았습니다.
 - 학습할 때 "노출됐지만 클릭되지 않은 결과"를 오답으로 쓰면 무작위 오답보다 recall이 크게 나빴습니다(사람 검색 모델에서 절대값 55% 하락). 쉬운 오답과 어려운 오답을 섞는 것이 좋았고, 쉬운 쪽을 늘린 효과는 100:1에서 포화되었습니다.
 
+## 클릭을 순위에 쓰는 법
+
+클릭은 만족도만이 아니라 **위치**의 영향도 받습니다. 위에 있는 결과가 더 많이 보이기 때문입니다.
+
+- 위치 k를 볼 확률을 `(1/k)^η`로 두고, 클릭을 그 확률로 보정해 학습하는 방법이 알려져 있습니다. [C1]
+- 확률을 재려고 결과를 섞어 보여 주면 사용자 경험이 나빠집니다. 구글 연구진은 평소의 클릭 로그만으로 편향을 추정하는 방법을 제안했습니다. [C2]
+- COEC는 실제 클릭을 그 위치에서 기대되는 클릭으로 나눈 값입니다. 여러 공식을 비교한 2024년 논문은 **어떤 공식을 쓰는지보다 편향을 정확히 추정하는 것이 더 중요하다**고 결론 냅니다. [C3]
+
+C1~C3은 초록과 요약으로 확인했으며 논문 전문을 읽지는 않았습니다.
+
 ## 공통점: 다단계 깔때기
 
 이 엔진은 세 회사 자료를 바탕으로 다음 구조를 택했습니다.
@@ -86,4 +96,7 @@ Panda, Penguin, Hummingbird, Helpful content는 별도 시스템으로는 은퇴
 - [N4] [지디넷코리아(2026-07-05): 네이버 AI탭 핵심 기술](https://v.daum.net/v/20260705082600312)
 - [M1] [Curtiss 외, Unicorn: A System for Searching the Social Graph (VLDB 2013)](http://www.vldb.org/pvldb/vol6/p1150-curtiss.pdf)
 - [M2] [Huang 외, Embedding-based Retrieval in Facebook Search (KDD 2020)](https://arxiv.org/abs/2006.11632)
+- [C1] [Joachims 외, Unbiased Learning-to-Rank with Biased Feedback (WSDM 2017)](https://arxiv.org/abs/1608.04468)
+- [C2] [Wang 외, Position Bias Estimation for Unbiased Learning to Rank in Personal Search (WSDM 2018)](https://research.google/pubs/position-bias-estimation-for-unbiased-learning-to-rank-in-personal-search/)
+- [C3] [Position bias in features (2024)](https://arxiv.org/abs/2402.02626)
 - [R1] [Cormack 외, Reciprocal Rank Fusion (SIGIR 2009)](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf)

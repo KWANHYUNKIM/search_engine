@@ -26,11 +26,14 @@ python3 -m engine search '검색엔진 순위'
 | `index` | 역색인, PageRank, 중복 제거 |
 | `search`, `serve` | 터미널 검색, 웹 화면과 API |
 | `eval` | 랭킹 신호를 하나씩 끄며 품질 비교 |
+| `simulate` | 가상 사용자로 클릭 신호의 편향 보정 검증 |
 | `graph '(apply friend: friend:1)'` | 예시 소셜 그래프에 메타 Unicorn 방식 질의 |
 
 검색 문법: `"정확한 구절"`, `-제외`, `site:example.com`, `in:blog`
 
 검색 결과마다 "점수"를 펼치면 어떤 신호가 몇 점을 줬는지 볼 수 있습니다.
+
+웹 화면에서 검색하면 질의와 클릭이 이 컴퓨터의 `data/feedback.db`에 기록되어 순위에 반영됩니다. 원하지 않으면 `serve --no-log`로 실행하세요.
 
 ## 문서
 

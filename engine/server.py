@@ -16,8 +16,9 @@ MAX_QUERY = 200
 
 
 class App:
-    def __init__(self, index_root, store_factory):
+    def __init__(self, index_root, store_factory, feedback=None):
         self.root, self.store_factory = Path(index_root), store_factory
+        self.feedback = feedback  # FeedbackLog. None이면 기록도 반영도 하지 않는다.
         self.graph, self.lock = demo_graph(), threading.Lock()
         self.generation = self.engine = None
 
@@ -26,11 +27,13 @@ class App:
         with self.lock:
             generation = (self.root / "CURRENT").read_text().strip()
             if generation != self.generation:
-                self.engine = SearchEngine(Index(self.root), self.store_factory)
+                self.engine = SearchEngine(
+                    Index(self.root), self.store_factory,
+                    feedback=self.feedback and self.feedback.stats)
                 self.generation = generation
             return self.engine
 
-    def api(self, path, params):
+    def api(self, path, params, log=False):
         def get(name, default=""):
             return params.get(name, [default])[0]
 
@@ -38,7 +41,10 @@ class App:
         if path == "/api/search":
             limit = max(1, min(int(get("limit", "10")), 50))
             offset = max(0, min(int(get("offset", "0")), 1000))
-            return self.current().search(q, limit, offset)
+            found = self.current().search(q, limit, offset)
+            if log and self.feedback and found["results"]:
+                found["search_id"] = self.feedback.shown(q, found["results"], offset)
+            return found
         if path == "/api/suggest":
             return self.current().suggest(q)
         if path == "/api/stats":
@@ -58,7 +64,9 @@ def make_server(app, port=8000, host="127.0.0.1"):
                 name, mime = STATIC[url.path]
                 return self._send(200, mime, (WEB / name).read_bytes())
             try:
-                result = app.api(url.path, parse_qs(url.query))
+                # 다른 사이트는 사용자 정의 헤더를 붙일 수 없으므로 우리 화면의 검색만 기록된다.
+                result = app.api(url.path, parse_qs(url.query),
+                                 log=self.headers.get("X-Search-UI") == "1")
                 status = 200 if result is not None else 404
             except ValueError as e:
                 status, result = 400, {"error": str(e)}
@@ -67,6 +75,22 @@ def make_server(app, port=8000, host="127.0.0.1"):
                 status, result = 500, {"error": "서버 오류"}
             self._send(status, "application/json",
                        json.dumps(result, ensure_ascii=False).encode())
+
+        def do_POST(self):
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if (self.path != "/api/click" or self.headers.get("X-Search-UI") != "1"
+                        or not 0 < length <= 10_000):
+                    raise ValueError
+                body = json.loads(self.rfile.read(length))
+                search_id, target = body["search_id"], body["url"]
+                if not (isinstance(search_id, str) and isinstance(target, str)):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                self.close_connection = True
+                return self._send(400, "application/json", b'{"error": "bad request"}')
+            saved = bool(app.feedback and app.feedback.clicked(search_id, target))
+            self._send(200, "application/json", json.dumps({"saved": saved}).encode())
 
         def _send(self, status, mime, body):
             self.send_response(status)

@@ -1,10 +1,11 @@
-"""명령줄 도구: python3 -m engine <crawl|index|search|serve|eval|graph>"""
+"""명령줄 도구: python3 -m engine <crawl|index|search|serve|eval|simulate|graph>"""
 import argparse
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .crawler import Crawler, normalize_url
-from .evaluate import ABLATIONS, evaluate, known_items
+from .evaluate import ABLATIONS, evaluate, known_items, simulate
+from .feedback import FeedbackLog
 from .graph import demo_graph
 from .index import Index, build
 from .search import SearchEngine
@@ -31,6 +32,8 @@ def main():
     s.add_argument("--limit", type=int, default=10)
     v = commands.add_parser("serve", help="웹 서버 실행")
     v.add_argument("--port", type=int, default=8000)
+    v.add_argument("--no-log", action="store_true", help="검색과 클릭을 기록하지 않음")
+    commands.add_parser("simulate", help="가상 사용자로 클릭 신호의 위치 편향 보정을 검증")
     e = commands.add_parser("eval", help="신호별 랭킹 평가")
     e.add_argument("--sample", type=int, default=200)
     g = commands.add_parser("graph", help="예시 소셜 그래프에 Unicorn 질의")
@@ -83,12 +86,20 @@ def main():
             print("   " + "".join(f"\033[1m{t}\033[0m" if hit else t for t, hit in r["snippet"]))
             print("   " + "  ".join(f"{k}={v}" for k, v in r["signals"].items()))
     elif args.command == "serve":
-        server = make_server(App(index_root, lambda: Store(db)), args.port)
+        log = None if args.no_log else FeedbackLog(args.data / "feedback.db")
+        server = make_server(App(index_root, lambda: Store(db), log), args.port)
         print(f"http://127.0.0.1:{args.port}  (종료: Ctrl+C)")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+    elif args.command == "simulate":
+        store, index = Store(db), Index(index_root)
+        items = known_items(index, store, 150)
+        store.close()
+        print("실제 사용자가 아닌 가상 클릭 결과입니다.\n  MRR@10  설정")
+        for name, mrr in simulate(index, items):
+            print(f"{mrr:8.4f}  {name}")
     elif args.command == "eval":
         store, index = Store(db), Index(index_root)
         items = known_items(index, store, args.sample)

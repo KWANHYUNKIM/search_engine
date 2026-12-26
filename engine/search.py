@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from .semantic import dot, nearest, unit
+from .feedback import query_key
 from .query import compound_grams, parse, splits, variants
 from .text import is_hangul, normalize, stem, words
 
@@ -19,6 +20,8 @@ DEFAULT_WEIGHTS = {
     "title_exact": 3.0, "proximity": 2.0, "pagerank": 0.6, "source": 0.8, "freshness": 3.0,
     "semantic": 1.0,            # 의미 유사도(0~1)에 곱하는 가중치
     "radius": 0.6,              # 질의와의 코사인 거리가 이 안인 문서만 의미 후보로 쓴다
+    "clicks": 2.0,              # 이 질의에서 기대보다 많이 눌린 문서 (-1~1)
+    "source_clicks": 0.5,       # 모든 질의에서 기대보다 많이 눌린 출처 (-1~1)
     "nprobe": 6,                # 질의와 가까운 군집 몇 개를 읽을지
 }
 RERANK = 200          # 1차 랭킹 상위 몇 개를 정밀 평가할지
@@ -27,9 +30,10 @@ FRESH_HALF_LIFE = 30  # 일
 
 
 class SearchEngine:
-    def __init__(self, index, store_factory=None, weights=None):
-        """store_factory: 스니펫용 원문을 읽을 Store를 여는 함수(스레드마다 새로 연다)."""
-        self.index, self.store_factory = index, store_factory
+    def __init__(self, index, store_factory=None, weights=None, feedback=None):
+        """store_factory: 스니펫용 원문을 읽을 Store를 여는 함수(스레드마다 새로 연다).
+        feedback: 클릭 통계(feedback.Stats)를 돌려주는 함수."""
+        self.index, self.store_factory, self.feedback = index, store_factory, feedback
         self.w = DEFAULT_WEIGHTS | (weights or {})
         n = len(index.docs)
         self.source_docs = Counter(d["source"] for d in index.docs)
@@ -153,10 +157,17 @@ class SearchEngine:
 
         # ---------- 2차 랭킹 ----------
         in_source = Counter(self.index.docs[doc]["source"] for _, doc in candidates)
+        clicks, key = self.feedback and self.feedback(), query_key(q.raw)
         ranked = []
         for score, doc in candidates[:RERANK]:
             meaning = self.w["semantic"] * similar.get(doc, 0)
-            signals = {"bm25": score - meaning, "semantic": meaning, **self._signals(q, matches, doc, in_source)}
+            signals = {"bm25": score - meaning, "semantic": meaning,
+                       **self._signals(q, matches, doc, in_source)}
+            if clicks:
+                d = self.index.docs[doc]
+                signals["clicks"] = self.w["clicks"] * clicks.query_lift(key, d["url"])
+                signals["source_clicks"] = (self.w["source_clicks"]
+                                            * clicks.source_lift(d["source"]))
             ranked.append((doc, sum(signals.values()), signals))
         ranked.sort(key=lambda r: (-r[1], r[0]))
         ranked += [(doc, score, {"first_stage": score}) for score, doc in candidates[RERANK:]]
